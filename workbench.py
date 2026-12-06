@@ -17,14 +17,16 @@ import http.server
 import json
 import os
 import re
+import shutil
+import socket
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import urllib.parse
 import webbrowser
-import socket
 import time
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +36,10 @@ INDEX_PATH = os.path.join(BASE, "index.html")
 # 2026-12-03 优化：配置按 mtime 缓存（参照 gethomepage 的配置热加载思路），
 # 改 config.json 立即生效，同时避免每个请求都重读磁盘
 _CFG_CACHE = {"mtime": None, "cfg": None}
+# 2026-12-06：index.html 也按 mtime 缓存，避免每次打开页面都重读磁盘
+_INDEX_CACHE = {"mtime": None, "body": None}
+# 技能索引 1MB+，按 mtime 缓存条数；只读，不参与启动
+_SKILLS_CACHE = {"mtime": None, "count": None}
 
 # 2026-12-03 优化：写作进度上云——10 阶段勾选存服务端 state.json（原子写），
 # 清浏览器缓存 / 换浏览器不丢失；file:// 静态预览仍由前端 localStorage 兜底
@@ -152,6 +158,135 @@ def port_in_use(port):
         s.close()
 
 
+# ── 2026-12-06 今日概况：只读聚合已有资产（雷达 / 记忆库 / 技能索引 / 磁盘）──
+# 数据源全部写在 config.json 的 meta.ops 里；缺哪项就少显示哪项，不报错、不联网。
+_DIGEST_HEAD_RE = re.compile(r"^#\s*每日文献雷达\s*·\s*(\d{4}-\d{2}-\d{2})", re.M)
+_DIGEST_RUN_RE = re.compile(r"运行\s*([0-9:]{3,8})\s*｜\s*新增\s*(\d+)\s*篇")
+
+
+def _read_json_quiet(path, limit=16 * 1024 * 1024):
+    """读 JSON；不存在/损坏/过大一律返回 None，不让仪表盘拖垮服务。"""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > limit:
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _digest_latest(path):
+    """只读文件尾部，解析最近一次「每日文献雷达 · 日期」和运行行，不扫全文。"""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - 24000))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    heads = list(_DIGEST_HEAD_RE.finditer(tail))
+    if not heads:
+        return {"date": None}
+    last = heads[-1]
+    run = _DIGEST_RUN_RE.search(tail[last.end():last.end() + 400])
+    return {
+        "date": last.group(1),
+        "run_at": run.group(1) if run else None,
+        "new_count": int(run.group(2)) if run else None,
+    }
+
+
+def _memory_stats(path):
+    """只读连接记忆库统计条数；WAL 库读不到就退 immutable，再不行返回 None。"""
+    for uri in ("file:%s?mode=ro" % path.replace("\\", "/"),
+                "file:%s?mode=ro&immutable=1" % path.replace("\\", "/")):
+        con = None
+        try:
+            con = sqlite3.connect(uri, uri=True, timeout=0.5)
+            records = con.execute("SELECT count(*) FROM records").fetchone()[0]
+            try:
+                chunks = con.execute("SELECT count(*) FROM chunks").fetchone()[0]
+            except sqlite3.Error:
+                chunks = None
+            return {"records": records, "chunks": chunks,
+                    "mtime": os.path.getmtime(path)}
+        except (sqlite3.Error, OSError):
+            continue
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except sqlite3.Error:
+                    pass
+    return None
+
+
+def _skills_stats(path):
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return None
+    if _SKILLS_CACHE["mtime"] != mtime:
+        data = _read_json_quiet(path)
+        count = None
+        if isinstance(data, dict):
+            if isinstance(data.get("skills"), list):
+                count = len(data["skills"])
+            elif isinstance(data.get("count"), int):
+                count = data["count"]
+        elif isinstance(data, list):
+            count = len(data)
+        _SKILLS_CACHE.update(mtime=mtime, count=count)
+    return {"count": _SKILLS_CACHE["count"], "mtime": mtime}
+
+
+def dashboard(cfg):
+    """把「已经在跑的东西」摊到页面上：今日新文献、记忆库规模、技能索引、磁盘余量。"""
+    ops = cfg.get("meta", {}).get("ops") or {}
+    out = {"generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+
+    radar_dir = ops.get("radar_dir")
+    if radar_dir:
+        state = _read_json_quiet(os.path.join(radar_dir, "state.json")) or {}
+        keys = state.get("keys")
+        keys = keys if isinstance(keys, dict) else {}
+        today = datetime.date.today().isoformat()
+        digest_path = os.path.join(radar_dir, "digest", "digest.md")
+        try:
+            dstat = os.stat(digest_path)
+            dsize, dmtime = dstat.st_size, dstat.st_mtime
+        except OSError:
+            dsize = dmtime = None
+        out["radar"] = {
+            "updated_at": state.get("updated_at"),
+            "today_new": sum(1 for v in keys.values() if v == today),
+            "seen_total": len(keys),
+            "digest": _digest_latest(digest_path),
+            "digest_size": dsize,
+            "digest_mtime": dmtime,
+            "digest_path": digest_path,
+        }
+
+    db = ops.get("memory_db")
+    if db:
+        stats = _memory_stats(db)
+        if stats:
+            out["memory"] = stats
+
+    idx = ops.get("skills_index")
+    if idx:
+        stats = _skills_stats(idx)
+        if stats:
+            out["skills"] = stats
+
+    try:
+        usage = shutil.disk_usage(ops.get("disk") or "D:\\")
+        out["disk"] = {"total": usage.total, "free": usage.free, "used": usage.used}
+    except OSError:
+        pass
+    return out
+
+
 def launch(tool):
     """只接受 registry 中的白名单条目；3 秒内同一项不重复启动。"""
     tid = tool["id"]
@@ -189,6 +324,19 @@ def launch(tool):
     return {"ok": True, "id": tid, "name": tool["name"]}
 
 
+def read_index():
+    """index.html 按 mtime 缓存（2026-12-06），改完刷新即生效，无需重启。"""
+    try:
+        mtime = os.path.getmtime(INDEX_PATH)
+    except OSError:
+        mtime = None
+    if _INDEX_CACHE["body"] is None or _INDEX_CACHE["mtime"] != mtime:
+        with open(INDEX_PATH, "rb") as f:
+            _INDEX_CACHE["body"] = f.read()
+        _INDEX_CACHE["mtime"] = mtime
+    return _INDEX_CACHE["body"]
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("[%s] %s" % (datetime.datetime.now().strftime("%H:%M:%S"), fmt % args))
@@ -219,11 +367,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path in ("/", "/index.html"):
-            with open(INDEX_PATH, "rb") as f:
-                self._send(200, f.read(), "text/html; charset=utf-8")
+            self._send(200, read_index(), "text/html; charset=utf-8")
             return
         if path == "/api/health":
             self._send(200, health(cfg))
+            return
+        if path == "/api/dashboard":
+            # 2026-12-06：今日概况（只读聚合，不启动、不写盘）
+            try:
+                self._send(200, dashboard(cfg))
+            except Exception as exc:  # 聚合失败也不影响主页面
+                self._send(200, {"error": str(exc)[:200]})
             return
         if path == "/api/ping":
             self._send(200, {"ok": True, "time": health(cfg)["time"]})
@@ -343,12 +497,24 @@ def main():
         sys.exit(check_mode(cfg))
     host = cfg["meta"].get("host", "127.0.0.1")
     port = int(cfg["meta"].get("port", 8777))
+    if port_in_use(port):
+        # 2026-12-06：先探测再绑定。Windows 下 SO_REUSEADDR 允许多个进程
+        # 绑同一端口，不先判断就会开出两个实例互相抢请求。
+        print("端口 %d 已被占用，工作台可能已经在运行。" % port)
+        print("直接打开 http://%s:%d/ 即可使用。" % (host, port))
+        sys.exit(2)
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         try:
             sys.stdout.reconfigure(encoding="utf-8")
         except Exception:
             pass
-    server = Server((host, port), Handler)
+    try:
+        server = Server((host, port), Handler)
+    except OSError:
+        # 2026-12-06：端口被占用时给一句人话，不再抛整段 traceback
+        print("端口 %d 已被占用，工作台可能已经在运行。" % port)
+        print("直接打开 http://%s:%d/ ；若要强制重启，先关掉原来那个控制台窗口。" % (host, port))
+        sys.exit(2)
     print("=" * 64)
     print("  科研工作台已启动")
     print("  打开地址: http://%s:%d/" % (host, port))

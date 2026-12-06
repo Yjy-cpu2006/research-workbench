@@ -5,7 +5,13 @@
     "created": "2026-12-03",
     "port": 8777,
     "host": "127.0.0.1",
-    "principle": "只登记、只启动、不修改任何现有软件配置；所有路径均来自本机实测。"
+    "principle": "只登记、只启动、不修改任何现有软件配置；所有路径均来自本机实测。",
+    "ops": {
+      "radar_dir": "D:\\05_Soft\\HermesSci\\radar",
+      "memory_db": "D:\\05_Soft\\HermesSci\\sci-memory\\memory.db",
+      "skills_index": "D:\\05_Soft\\HermesSci\\skills-index.json",
+      "disk": "D:\\"
+    }
   },
   "stages": [
     {
@@ -62,6 +68,14 @@
       "desc": "三源检索（Europe PMC + arXiv + DeepXiv）→ 去重 → 新文献沉淀进 sci-memory；摘要读 radar\\digest\\digest.md，关键词改 radar\\radar.json。"
     },
     {
+      "id": "radar-digest",
+      "name": "雷达摘要（最新一批）",
+      "stage": "input",
+      "kind": "file",
+      "path": "D:\\05_Soft\\HermesSci\\radar\\digest\\digest.md",
+      "desc": "每日雷达沉淀下来的新文献清单，按主题分组；只读，不触发检索。"
+    },
+    {
       "id": "xray-prompts",
       "name": "论文 X 光 · 8 组提示词",
       "stage": "input",
@@ -77,7 +91,9 @@
       "path": "D:\\05_Soft\\HermesSci\\radar\\triage.py",
       "interpreter": "C:\\Users\\huawei\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
       "cwd": "D:\\05_Soft\\HermesSci\\radar",
-      "args": ["--from-digest"],
+      "args": [
+        "--from-digest"
+      ],
       "desc": "对今日 digest 最新一批跑本地 qwen3:4b 三问（问题/隐含前提/断言-证据），约 10-20s/篇，最多 6 篇；产出 digest\\triage-日期.md。只依据摘要，不是全文核对。"
     },
     {
@@ -88,7 +104,9 @@
       "path": "D:\\05_Soft\\HermesSci\\xray\\xray_store.py",
       "interpreter": "C:\\Users\\huawei\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
       "cwd": "D:\\05_Soft\\HermesSci\\xray",
-      "args": ["--status"],
+      "args": [
+        "--status"
+      ],
       "desc": "查看已入库精读数与最近 10 篇（只读打开 memory.db）；入库用命令行 --store 精读结果.json，缺字段会拒绝写入。"
     },
     {
@@ -358,6 +376,36 @@
       "kind": "file",
       "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\可追溯写入纪律.md",
       "desc": "AI 写 Vault 的七道保护：dry-run、暂存、锁、备份、原子替换、事务预览、回滚。"
+    },
+    {
+      "id": "studylab-rag",
+      "name": "StudyLab 本地文献 RAG",
+      "stage": "input",
+      "kind": "python_script",
+      "path": "D:\\StudyLab\\literature\\scripts\\rag_console.cmd",
+      "interpreter": "C:\\Windows\\System32\\cmd.exe",
+      "cwd": "D:\\StudyLab\\literature\\scripts",
+      "desc": "全离线文献问答（bge-m3 嵌入 + gemma3:4b）：ingest 入库 PDF/Markdown，ask 带页码出处提问，cross_check 跨文献冲突检测。零 API Key。"
+    },
+    {
+      "id": "firebridge",
+      "name": "Firecrawl 文献联网检索",
+      "stage": "input",
+      "kind": "python_script",
+      "path": "D:\\StudyLab\\literature\\scripts\\firebridge_console.cmd",
+      "interpreter": "C:\\Windows\\System32\\cmd.exe",
+      "cwd": "D:\\StudyLab\\literature\\scripts",
+      "desc": "未认证即可用的 4300 万篇生物医学摘要语义检索（PubMed/bioRxiv/arXiv）；结果写进 StudyLab inbox，lit ingest 后可本地提问。零 API Key。"
+    },
+    {
+      "id": "last30days",
+      "name": "last30days 近期热点研究",
+      "stage": "input",
+      "kind": "python_script",
+      "path": "D:\\StudyLab\\literature\\scripts\\last30days_console.cmd",
+      "interpreter": "C:\\Windows\\System32\\cmd.exe",
+      "cwd": "C:\\Users\\huawei\\.zcode\\skills\\last30days\\scripts",
+      "desc": "近 30 天热点研究：Reddit/HN/GitHub/YouTube/Polymarket。零 key 下 HN/GitHub/YouTube 可用；也可在 ZCode 里直接对话调用。"
     }
   ],
   "compass": {

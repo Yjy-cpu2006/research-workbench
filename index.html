@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>科研工作台 · 生物制药</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232457c5'/%3E%3Cpath d='M10 8h12M10 24h12M12 8v16M20 8v16' stroke='%23fff' stroke-width='2' fill='none'/%3E%3C/svg%3E">
 <style>
   :root{
     --bg:#f5f6f8; --surface:#ffffff; --ink:#1f2430; --muted:#6b7280;
@@ -90,6 +91,17 @@
   footer{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);
     color:var(--muted);font-size:12px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
   kbd{background:#eef0f4;border-radius:4px;padding:1px 5px;font-family:Consolas,monospace;font-size:11px}
+  /* 2026-12-06 今日概况：只读聚合已有的雷达/记忆库/技能索引/磁盘 */
+  .today{margin:14px 0 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .today .tlabel{font-size:11px;color:var(--muted);letter-spacing:.04em}
+  .chip{display:inline-flex;align-items:center;gap:6px;background:var(--surface);
+    border:1px solid var(--line);border-radius:999px;padding:5px 12px;
+    font-size:12px;color:var(--ink)}
+  .chip b{font-variant-numeric:tabular-nums}
+  .chip .k{color:var(--muted)}
+  .chip.warn{border-color:#f0c36d;background:#fff8e8}
+  .chip button{border:0;background:none;padding:0;color:var(--accent);
+    font:inherit;cursor:pointer;text-decoration:underline}
   .searchbar{margin:14px 0 0;display:flex;align-items:center;gap:10px}
   .searchbar input{flex:1;max-width:420px;padding:8px 13px;border:1px solid var(--line);
     border-radius:9px;font:inherit;font-size:13px;background:var(--surface);color:var(--ink)}
@@ -159,6 +171,8 @@
   </nav>
 
   <div class="recent" id="recentBar" hidden></div>
+
+  <div class="today" id="todayBar" hidden></div>
 
   <div class="searchbar" id="searchBar">
     <input type="search" id="toolSearch" placeholder="搜索工具（按 / 聚焦，Esc 清空）…" autocomplete="off">
@@ -470,8 +484,58 @@
     });
     badge.textContent = '本地服务在线 · ' + okCount + '/' + data.tools.length + ' 就绪';
   }
-  function remember(id){
-    try{
+  // 2026-12-06 今日概况：/api/dashboard 只读聚合雷达、记忆库、技能索引、磁盘
+  function fmtClock(ts){
+    if (!ts) return '—';
+    var d = new Date(ts * 1000);
+    function p(n){ return (n < 10 ? '0' : '') + n; }
+    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function fmtGB(n){
+    if (typeof n !== 'number') return '—';
+    return (n / 1073741824).toFixed(1) + ' GB';
+  }
+  function chip(k, v, extra){
+    var c = make('span','chip');
+    c.appendChild(make('span','k', k));
+    c.appendChild(make('b','', v));
+    if (extra) c.appendChild(extra);
+    return c;
+  }
+  function renderDashboard(d){
+    var bar = document.getElementById('todayBar');
+    if (!bar || !d || d.error) return;
+    bar.innerHTML = '';
+    bar.appendChild(make('span','tlabel','今日概况'));
+    var r = d.radar;
+    if (r){
+      var btn = document.createElement('button');
+      btn.textContent = '看摘要';
+      btn.setAttribute('data-id','radar-digest');
+      var cRadar = chip('雷达今日', '+' + (r.today_new || 0) + ' 篇', btn);
+      if (r.digest && r.digest.date){
+        cRadar.title = '最近一次 ' + r.digest.date + ' ' + (r.digest.run_at || '') +
+          '，新增 ' + (r.digest.new_count == null ? '?' : r.digest.new_count) +
+          ' 篇；累计去重 ' + r.seen_total + ' 条';
+      }
+      bar.appendChild(cRadar);
+      if (r.updated_at) bar.appendChild(chip('雷达最后运行', fmtClock(r.updated_at)));
+    }
+    if (d.memory) bar.appendChild(chip('记忆库', (d.memory.records || 0) + ' 条记录'));
+    if (d.skills) bar.appendChild(chip('技能索引', (d.skills.count == null ? '—' : d.skills.count) + ' 项'));
+    if (d.disk){
+      var cDisk = chip('D 盘剩余', fmtGB(d.disk.free));
+      cDisk.title = '已用 ' + fmtGB(d.disk.used) + ' / 共 ' + fmtGB(d.disk.total);
+      if (d.disk.total && d.disk.free / d.disk.total < 0.12) cDisk.className = 'chip warn';
+      bar.appendChild(cDisk);
+    }
+    bar.hidden = false;
+  }
+  function loadDashboard(){
+    fetch('/api/dashboard').then(function(r){ return r.json(); })
+      .then(renderDashboard).catch(function(){});
+  }
+  function remember(id){    try{
       var arr = JSON.parse(localStorage.getItem('workbench-recent') || '[]');
       arr = [id].concat(arr.filter(function(x){return x !== id;})).slice(0,3);
       localStorage.setItem('workbench-recent', JSON.stringify(arr));
@@ -575,13 +639,17 @@
   });
   Promise.all([
     fetch('/api/tools').then(function(r){return r.json();}),
-    fetch('/api/health').then(function(r){return r.json();})
+    fetch('/api/health').then(function(r){return r.json();}),
+    fetch('/api/dashboard').then(function(r){return r.json();}).catch(function(){ return null; })
   ]).then(function(arr){
     renderTools(arr[0]);
     renderCompass(arr[0].compass);
     applyHealth(arr[1]);
+    renderDashboard(arr[2]);
     renderRecent();
   }).catch(function(){ badge.textContent = '服务未响应'; });
+  // 2026-12-06：概况每 60 秒刷新一次（雷达是后台落盘的，不必更频繁）
+  setInterval(loadDashboard, 60000);
 })();
 </script>
 </body>
