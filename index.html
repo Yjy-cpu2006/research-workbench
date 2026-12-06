@@ -82,6 +82,13 @@
   .stagebar{display:flex;justify-content:space-between;align-items:center;gap:10px;
     margin-top:12px;font-size:12px;color:var(--muted)}
   .stagebar button{padding:4px 10px}
+  /* 2026-12-06 进度按课题分开存 */
+  .projbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;
+    font-size:12px;color:var(--muted)}
+  .projbar select{padding:4px 8px;border:1px solid var(--line);border-radius:7px;
+    background:var(--surface);font:inherit;font-size:12px;color:var(--ink);max-width:220px}
+  .projbar button{padding:4px 10px;font-size:12px}
+  .projhint{font-size:11px;color:var(--muted)}
   .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   .panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
   .panel h3{margin:0 0 8px;font-size:14px}
@@ -102,6 +109,16 @@
   .chip.warn{border-color:#f0c36d;background:#fff8e8}
   .chip button{border:0;background:none;padding:0;color:var(--accent);
     font:inherit;cursor:pointer;text-decoration:underline}
+  /* 2026-12-06 建议精读：读雷达摘要里 triage 已校验过的断言，不调模型 */
+  .picks{margin:10px 0 0;background:var(--surface);border:1px solid var(--line);
+    border-radius:12px;padding:12px 14px}
+  .picks h4{margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:600}
+  .pick{padding:8px 0;border-top:1px dashed var(--line)}
+  .pick:first-of-type{border-top:0;padding-top:0}
+  .pick a{font-size:13px;color:var(--ink);font-weight:600;text-decoration:none}
+  .pick a:hover{color:var(--accent);text-decoration:underline}
+  .pick .claim{font-size:12px;color:#3d4452;margin-top:2px}
+  .pick .nums{font-size:11px;color:var(--muted);margin-top:1px}
   .searchbar{margin:14px 0 0;display:flex;align-items:center;gap:10px}
   .searchbar input{flex:1;max-width:420px;padding:8px 13px;border:1px solid var(--line);
     border-radius:9px;font:inherit;font-size:13px;background:var(--surface);color:var(--ink)}
@@ -173,6 +190,7 @@
   <div class="recent" id="recentBar" hidden></div>
 
   <div class="today" id="todayBar" hidden></div>
+  <div class="picks" id="picksBox" hidden></div>
 
   <div class="searchbar" id="searchBar">
     <input type="search" id="toolSearch" placeholder="搜索工具（按 / 聚焦，Esc 清空）…" autocomplete="off">
@@ -193,6 +211,11 @@
     <div class="stagebox" id="stageBox">
       <h3>写作任务进度 · 10 阶段 + 论文 X 光 8 问</h3>
       <p class="hint">勾选存在工作台服务端（<code>state.json</code>）并双写浏览器本地，清缓存或换浏览器不丢失；<b>不代表实验真做过或结论正确</b>。两道门禁（橙色边）不通过时不要往下走；<b>紫色 X ①–⑧</b> 是「4 精读」到「5 GATE 写前」之间的论文论证检查，8 项全勾才进写前门禁（提示词见输入层「论文 X 光 · 8 组提示词」）。</p>
+      <div class="projbar">
+        <label>课题 <select id="projectSel"></select></label>
+        <button id="projectNew">新建课题</button>
+        <span class="projhint">进度按课题分开存；课题名与 Obsidian 的 project 字段保持一致。</span>
+      </div>
       <div class="stages" id="stageList"></div>
       <div class="stagebar">
         <span id="stageCount">已完成 0 / 10</span>
@@ -343,13 +366,47 @@
     function p(n){ return (n < 10 ? '0' : '') + n; }
     el.textContent = '已同步 ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
+  var currentProject = '';
+  var projectList = [];
+  function applyPipeline(res){
+    if (!res) return;
+    projectList = (res.projects || []).slice();
+    currentProject = res.project || '';
+    if (!projectList.length) projectList = [currentProject || '默认'];
+    var sel = document.getElementById('projectSel');
+    if (sel){
+      sel.innerHTML = '';
+      projectList.forEach(function(p){
+        var o = document.createElement('option');
+        o.value = p;
+        o.textContent = p;
+        sel.appendChild(o);
+      });
+      sel.value = currentProject || projectList[0];
+    }
+    stageDone = (res.stages && typeof res.stages === 'object') ? res.stages : {};
+    stageLocalSet(stageDone);
+    renderStages();
+    syncMark(res.saved_at);
+  }
+  function loadPipeline(project){
+    fetch('/api/pipeline' + (project ? '?project=' + encodeURIComponent(project) : ''))
+      .then(function(r){ return r.json(); })
+      .then(function(res){ if (res && !res.error) applyPipeline(res); })
+      .catch(function(){});
+  }
   function saveStages(done){
     stageLocalSet(done);
     if (isFile) return;
     fetch('/api/pipeline', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({stages: done})})
+      body: JSON.stringify({stages: done, project: currentProject})})
       .then(function(r){ return r.json(); })
-      .then(function(res){ if (res && res.ok) syncMark(res.saved_at); })
+      .then(function(res){
+        if (res && res.ok){
+          currentProject = res.project || currentProject;
+          syncMark(res.saved_at);
+        }
+      })
       .catch(function(){});
   }
   document.addEventListener('change', function(ev){
@@ -364,22 +421,35 @@
   });
   var resetBtn = document.getElementById('stageReset');
   if (resetBtn) resetBtn.addEventListener('click', function(){
-    if (!confirm('确认清空当前写作任务的 10 阶段 + 8 问勾选？服务端与本机记录都会清空。')) return;
+    if (!confirm('确认清空课题「' + (currentProject || '默认') +
+                 '」的 10 阶段 + 8 问勾选？服务端与本机记录都会清空，其它课题不受影响。')) return;
     stageDone = {};
     saveStages({});
     renderStages();
   });
   renderStages();
-  // 服务端为主：有服务端状态就覆盖本地；否则把本地勾选首次推送上云
+  // 服务端为主：读取当前课题；没有服务端状态时把本地勾选推送上云
   if (!isFile){
+    loadPipeline();
+    var projSel = document.getElementById('projectSel');
+    if (projSel) projSel.addEventListener('change', function(){
+      loadPipeline(projSel.value);
+    });
+    var projNew = document.getElementById('projectNew');
+    if (projNew) projNew.addEventListener('click', function(){
+      var name = (prompt('新课题名（与 Obsidian 的 project 字段一致，例如 radar）') || '').trim();
+      if (!name) return;
+      fetch('/api/pipeline', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({project: name, stages: {}})})
+        .then(function(r){ return r.json(); })
+        .then(function(res){
+          if (res && res.ok){ currentProject = res.project; loadPipeline(res.project); }
+          else alert((res && res.error) || '新建失败');
+        }).catch(function(){});
+    });
+    // 首次没有服务端记录时，把浏览器本地勾选迁到当前课题
     fetch('/api/pipeline').then(function(r){ return r.json(); }).then(function(res){
-      var server = (res && res.stages) ? res.stages : null;
-      if (server && Object.keys(server).length){
-        stageDone = server;
-        stageLocalSet(server);
-        renderStages();
-        syncMark(res.saved_at);
-      } else {
+      if (res && !res.error && (!res.stages || !Object.keys(res.stages).length)){
         var local = stageLocal();
         if (Object.keys(local).length){ stageDone = local; saveStages(local); }
       }
@@ -393,6 +463,8 @@
     badge.textContent = '静态预览模式';
     document.getElementById('recheck').disabled = true;
     document.getElementById('searchBar').hidden = true;
+    var projBar = document.querySelector('.projbar');
+    if (projBar) projBar.hidden = true;
     document.querySelectorAll('[data-grid]').forEach(function(g){
       g.textContent = '启动本地服务后在此显示工具卡片。';
     });
@@ -502,10 +574,30 @@
     if (extra) c.appendChild(extra);
     return c;
   }
+  function renderPicks(picks, date){
+    var box = document.getElementById('picksBox');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!picks || !picks.length){ box.hidden = true; return; }
+    box.appendChild(make('h4','','建议先精读 · 雷达 ' + (date || '') +
+      ' 批（摘要级抽取，未核全文）'));
+    picks.forEach(function(p){
+      var row = make('div','pick');
+      var a = document.createElement('a');
+      a.href = p.url || '#';
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = p.title || '(无标题)';
+      row.appendChild(a);
+      row.appendChild(make('div','claim','最强断言：' + (p.claim || '-')));
+      row.appendChild(make('div','nums','量化证据：' + (p.numbers || '无数字')));
+      box.appendChild(row);
+    });
+    box.hidden = false;
+  }
   function renderDashboard(d){
     var bar = document.getElementById('todayBar');
-    if (!bar || !d || d.error) return;
-    bar.innerHTML = '';
+    if (!bar || !d || d.error) return;    bar.innerHTML = '';
     bar.appendChild(make('span','tlabel','今日概况'));
     var r = d.radar;
     if (r){
@@ -530,6 +622,8 @@
       bar.appendChild(cDisk);
     }
     bar.hidden = false;
+    renderPicks((r && r.digest && r.digest.picks) || [],
+                (r && r.digest) ? r.digest.date : '');
   }
   function loadDashboard(){
     fetch('/api/dashboard').then(function(r){ return r.json(); })

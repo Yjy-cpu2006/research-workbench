@@ -43,26 +43,74 @@ _SKILLS_CACHE = {"mtime": None, "count": None}
 
 # 2026-12-03 优化：写作进度上云——10 阶段勾选存服务端 state.json（原子写），
 # 清浏览器缓存 / 换浏览器不丢失；file:// 静态预览仍由前端 localStorage 兜底
+# 2026-12-06：按课题（project）分桶，与 Obsidian 的 project 字段对齐；
+# 旧格式 {"stages": {...}} 首次读取时自动迁移到「默认」课题，不丢已有勾选。
 STATE_PATH = os.path.join(BASE, "state.json")
 _STATE_LOCK = threading.Lock()
 _STAGE_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+_PROJECT_RE = re.compile(r"^[^\x00-\x1f\\/:*?\"<>|]{1,40}$")
+_MAX_PROJECTS = 24
+_DEFAULT_PROJECT = "默认"
 
 
-def load_pipeline_state():
-    """读取进度（返回 {"stages": {...}, "saved_at": ts}）。"""
+def _read_state_raw():
     with _STATE_LOCK:
         try:
             with open(STATE_PATH, "r", encoding="utf-8") as f:
-                obj = json.load(f)
+                return json.load(f)
         except (OSError, ValueError):
-            return {"stages": {}}
-    if not isinstance(obj, dict) or not isinstance(obj.get("stages"), dict):
-        return {"stages": {}}
-    return obj
+            return {}
 
 
-def save_pipeline_state(stages):
-    """校验并原子写入进度。键只允许白名单字符、值必须布尔，返回 saved_at。"""
+def _normalize_state(raw):
+    """旧格式 → 新格式；坏数据一律回到空状态，不让页面 500。"""
+    if not isinstance(raw, dict):
+        return {"current": "", "projects": {}}
+    if isinstance(raw.get("projects"), dict):
+        projects = {}
+        for name, proj in raw["projects"].items():
+            if not isinstance(proj, dict):
+                continue
+            stages = proj.get("stages")
+            projects[str(name)] = {
+                "stages": stages if isinstance(stages, dict) else {},
+                "saved_at": proj.get("saved_at"),
+            }
+        current = str(raw.get("current") or "")
+        if current not in projects and projects:
+            current = sorted(projects)[0]
+        return {"current": current, "projects": projects}
+    if isinstance(raw.get("stages"), dict):
+        return {"current": _DEFAULT_PROJECT,
+                "projects": {_DEFAULT_PROJECT: {
+                    "stages": raw["stages"], "saved_at": raw.get("saved_at")}}}
+    return {"current": "", "projects": {}}
+
+
+def _clean_project(name):
+    name = str(name or "").strip()
+    if name in (".", ".."):
+        raise ValueError("非法课题名")
+    if not _PROJECT_RE.match(name):
+        raise ValueError("课题名只允许 1-40 个字符，不能含路径符号或控制字符")
+    return name
+
+
+def load_pipeline_state(project=None):
+    """读取某个课题的进度；不传 project 则读当前课题。"""
+    state = _normalize_state(_read_state_raw())
+    name = _clean_project(project) if project else state["current"]
+    proj = state["projects"].get(name) or {"stages": {}, "saved_at": None}
+    return {
+        "project": name,
+        "stages": dict(proj.get("stages") or {}),
+        "saved_at": proj.get("saved_at"),
+        "projects": sorted(state["projects"]),
+    }
+
+
+def save_pipeline_state(stages, project=None):
+    """校验并原子写入某个课题的进度。返回 {project, saved_at, projects}。"""
     if not isinstance(stages, dict):
         raise ValueError("stages 必须是对象")
     clean = {}
@@ -75,11 +123,19 @@ def save_pipeline_state(stages):
         clean[ks] = v
         if len(clean) > 64:
             raise ValueError("阶段数量超过上限 64")
-    payload = json.dumps({"stages": clean, "saved_at": time.time()},
-                         ensure_ascii=False).encode("utf-8")
-    if len(payload) > 16384:
+    state = _normalize_state(_read_state_raw())
+    name = _clean_project(project or state["current"] or _DEFAULT_PROJECT)
+    if name not in state["projects"] and len(state["projects"]) >= _MAX_PROJECTS:
+        raise ValueError("课题数量超过上限 %d" % _MAX_PROJECTS)
+    saved_at = time.time()
+    state["projects"][name] = {"stages": clean, "saved_at": saved_at}
+    state["current"] = name
+    payload = json.dumps(state, ensure_ascii=False).encode("utf-8")
+    if len(payload) > 65536:
         raise ValueError("状态体积超过上限")
-    fd, tmp = tempfile.mkstemp(dir=BASE, prefix=".state-", suffix=".tmp")
+    # 临时文件与 state.json 同目录：os.replace 才能原子替换（跨盘会 WinError 17）
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STATE_PATH) or BASE,
+                               prefix=".state-", suffix=".tmp")
     try:
         os.write(fd, payload)
         os.close(fd)
@@ -97,7 +153,8 @@ def save_pipeline_state(stages):
                 os.remove(tmp)
             except OSError:
                 pass
-    return json.loads(payload.decode("utf-8"))["saved_at"]
+    return {"project": name, "saved_at": saved_at,
+            "projects": sorted(state["projects"])}
 
 
 def load_config():
@@ -162,6 +219,10 @@ def port_in_use(port):
 # 数据源全部写在 config.json 的 meta.ops 里；缺哪项就少显示哪项，不报错、不联网。
 _DIGEST_HEAD_RE = re.compile(r"^#\s*每日文献雷达\s*·\s*(\d{4}-\d{2}-\d{2})", re.M)
 _DIGEST_RUN_RE = re.compile(r"运行\s*([0-9:]{3,8})\s*｜\s*新增\s*(\d+)\s*篇")
+_DIGEST_PAPER_RE = re.compile(
+    r"^- \*\*(.+?)\*\* — .*?\[(\w+)\]\((https?://[^)]+)\)\s*$")
+_DIGEST_CLAIM_RE = re.compile(r"^\s+- 🅐 最强断言：(.+)$")
+_DIGEST_NUMS_RE = re.compile(r"^\s+- 🅑 量化证据：(.+)$")
 
 
 def _read_json_quiet(path, limit=16 * 1024 * 1024):
@@ -176,23 +237,52 @@ def _read_json_quiet(path, limit=16 * 1024 * 1024):
 
 
 def _digest_latest(path):
-    """只读文件尾部，解析最近一次「每日文献雷达 · 日期」和运行行，不扫全文。"""
+    """解析最近一次「每日文献雷达 · 日期」与 triage 抽出的建议精读项。
+
+    只读文本、不调用模型：triage 的断言/数字行本来就是程序校验过的原文子串。
+    """
     try:
         size = os.path.getsize(path)
-        with open(path, "rb") as f:
-            f.seek(max(0, size - 24000))
-            tail = f.read().decode("utf-8", "replace")
+        if size > 2 * 1024 * 1024:
+            return None
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return _parse_digest_text(f.read())
     except OSError:
         return None
-    heads = list(_DIGEST_HEAD_RE.finditer(tail))
+
+
+def _parse_digest_text(text):
+    """纯文本解析（单独抽出便于自检，不碰文件系统）。"""
+    heads = list(_DIGEST_HEAD_RE.finditer(text))
     if not heads:
         return {"date": None}
     last = heads[-1]
-    run = _DIGEST_RUN_RE.search(tail[last.end():last.end() + 400])
+    batch = text[last.start():]
+    run = _DIGEST_RUN_RE.search(batch[:400])
+    picks, cur = [], None
+    for line in batch.splitlines():
+        m = _DIGEST_PAPER_RE.match(line)
+        if m:
+            cur = {"title": m.group(1).strip(), "channel": m.group(2),
+                   "url": m.group(3)}
+            continue
+        if cur is None:
+            continue
+        m = _DIGEST_CLAIM_RE.match(line)
+        if m:
+            cur["claim"] = m.group(1).strip()
+            continue
+        m = _DIGEST_NUMS_RE.match(line)
+        if m:
+            cur["numbers"] = m.group(1).strip()
+            if cur.get("claim"):
+                picks.append(cur)
+            cur = None
     return {
         "date": last.group(1),
         "run_at": run.group(1) if run else None,
         "new_count": int(run.group(2)) if run else None,
+        "picks": picks[:8],
     }
 
 
@@ -390,8 +480,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "compass": cfg.get("compass")})
             return
         if path == "/api/pipeline":
-            # 2026-12-03：写作进度读取（前端启动时拉取）
-            self._send(200, load_pipeline_state())
+            # 2026-12-06：支持 ?project=名称 切换课题；不带参数读当前课题
+            qs = urllib.parse.parse_qs(parsed.query)
+            project = (qs.get("project") or [None])[0]
+            try:
+                self._send(200, load_pipeline_state(project))
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)})
             return
         self._send(404, {"error": "not found"})
 
@@ -423,13 +518,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(500, {"ok": False, "error": str(exc)})
             return
         if path == "/api/pipeline":
-            # 2026-12-03：写作进度保存（白名单键 + 布尔值 + 原子写）
+            # 2026-12-06：按课题保存（白名单键 + 布尔值 + 原子写）
             try:
-                saved_at = save_pipeline_state(data.get("stages"))
+                saved = save_pipeline_state(data.get("stages"), data.get("project"))
             except (ValueError, TypeError, OSError) as exc:
                 self._send(400, {"ok": False, "error": str(exc)})
                 return
-            self._send(200, {"ok": True, "saved_at": saved_at})
+            self._send(200, dict(saved, ok=True))
             return
         self._send(404, {"error": "not found"})
 

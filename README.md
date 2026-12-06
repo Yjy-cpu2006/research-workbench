@@ -25,9 +25,9 @@ python workbench.py --no-browser
 
 ## 二、它做了什么
 
-- **统一入口**：把 40 项已实测存在的工具/目录按「输入 → 中枢 → 分析 → 输出 → 辅助」五层排好，一键启动或打开。v2 起卡片由 `config.json` 动态生成，不再双份维护。
-- **任务进度**：流水线总览里有 18 阶段勾选面板（10 个主线阶段 + 论文 X 光 8 问 + 两道橙色门禁）。状态存服务端 `state.json`（`GET/POST /api/pipeline`）并双写浏览器本地，清缓存或换浏览器不丢失；静态预览（file://）仍走本地存储。它只记录流程，不证明实验或结论真实。
-- **今日概况**（2026-12-06）：页面顶部一条只读芯片栏，把已经在跑的东西摊开——雷达今日新增篇数与最近一次运行、sci-memory 记忆库条数、技能索引项数、D 盘剩余空间（低于 12% 转黄告警）。数据来自 `/api/dashboard`，**只读聚合** `config.json → meta.ops` 指向的雷达目录 / 记忆库 / 技能索引：不启动进程、不写盘、不联网；任一数据源缺失就少显示一项，不影响页面。芯片里的「看摘要」直接打开雷达摘要文件（登记为 `radar-digest`）。
+- **统一入口**：把 43 项已实测存在的工具/目录按「输入 → 中枢 → 分析 → 输出 → 辅助」五层排好，一键启动或打开。v2 起卡片由 `config.json` 动态生成，不再双份维护。
+- **任务进度**：流水线总览里有 18 阶段勾选面板（10 个主线阶段 + 论文 X 光 8 问 + 两道橙色门禁）。状态存服务端 `state.json`（`GET/POST /api/pipeline`）并双写浏览器本地，清缓存或换浏览器不丢失；静态预览（file://）仍走本地存储。它只记录流程，不证明实验或结论真实。**进度按课题分开存**（2026-12-06）：面板顶部下拉切换、可新建课题，课题名与 Obsidian 的 `project` 字段保持一致；旧版单份进度首次读取时自动迁到「默认」课题，不丢勾选。
+- **今日概况**（2026-12-06）：页面顶部一条只读芯片栏，把已经在跑的东西摊开——雷达今日新增篇数与最近一次运行、sci-memory 记忆库条数、技能索引项数、D 盘剩余空间（低于 12% 转黄告警）。数据来自 `/api/dashboard`，**只读聚合** `config.json → meta.ops` 指向的雷达目录 / 记忆库 / 技能索引：不启动进程、不写盘、不联网；任一数据源缺失就少显示一项，不影响页面。芯片里的「看摘要」直接打开雷达摘要文件（登记为 `radar-digest`）。芯片下方「建议先精读」列出最近一批里 triage 已抽出断言的论文（最多 8 条，含量化证据）：这些断言是程序校验过的摘要原文子串，**未核全文**。
 - **规则入口**：九份 GitHub 经验裁剪出的规则文档已登记进对应层级——研究流水线状态机、知识库四层管道规则、文献筛选评分卡、可复现性分级清单、我的技能地图、技能安装快照、库备份与同步风险说明、文献工作流方法规则、可追溯写入纪律；加上之前的完整性门禁清单、课题记忆隔离规则、文献自测卡片。
 - **文献分析 MCP**（2026-12-03）：注册 `obsidian-literature`（obsidian-vault-mcp 3.0.2，D 盘独立 venv），与既有 `zotero-mcp` 并存；stdio 按需拉起、不常驻。Zotero 工具需桌面端本地 API（23119）开启后才可用；MinerU 外部解析未启用。配置备份 `~/.workbuddy/mcp.json.bak-20261203`。
 - **体检**：`/api/health` 与 `--check` 会逐条核对登记路径，缺失项直接标红；启动器只允许白名单 id，不接受任意路径参数。
@@ -46,7 +46,7 @@ python workbench.py --no-browser
   - `last30days`（近期热点研究）：`C:\Users\huawei\.zcode\skills\last30days\`（ZCode 技能），近 30 天 Reddit/HN/GitHub/YouTube/Polymarket 动态。零 key 下 HN/GitHub/YouTube 可用（实测 HN 6 条/87 分/98 评论），Reddit 与网页全文搜索需会话或 `--web-backend keyless`；也可直接在 ZCode 对话里 `last30days <主题>` 调用。
   - 三者共享 StudyLab venv；`config.json` 备份为 `config.json.bak-20261206-studylab`（回落回 40 项）。
 - **服务只在本地**：绑定 `127.0.0.1:8777`，不对外开放，不联网，无第三方依赖。
-- **技能选型罗盘**（2026-12-04）：接入自微信文章《科研 Skill 怎么选？这 11 个超强开源项目，按科研全流程一次讲清》——**只取方法，不装项目**。把文章的六类流程映射到本机实测已有的技能/工具，每类给出「卡在哪一步 → 本机已有 → 一项可检查的交付物 → 判据」；附「新工具验收三问」（能指出具体问题 / 引用可追溯 / 输出便于修改）与跨宿主提醒。数据放在 `config.json` 的 `compass` 字段，`/api/tools` 下发，前端 `renderCompass()` 渲染；可被顶部搜索框过滤。**技能属于 WorkBuddy / ZCode 侧、无可执行路径，故不进 `tools` 登记表、不参与路径体检**，40/40 不受影响。
+- **技能选型罗盘**（2026-12-04）：接入自微信文章《科研 Skill 怎么选？这 11 个超强开源项目，按科研全流程一次讲清》——**只取方法，不装项目**。把文章的六类流程映射到本机实测已有的技能/工具，每类给出「卡在哪一步 → 本机已有 → 一项可检查的交付物 → 判据」；附「新工具验收三问」（能指出具体问题 / 引用可追溯 / 输出便于修改）与跨宿主提醒。数据放在 `config.json` 的 `compass` 字段，`/api/tools` 下发，前端 `renderCompass()` 渲染；可被顶部搜索框过滤。**技能属于 WorkBuddy / ZCode 侧、无可执行路径，故不进 `tools` 登记表、不参与路径体检**，43/43 不受影响。
 - **配置一致性体检**（2026-12-04）：`--check` 现在除逐项路径外，额外报告重复 id 与非法 stage——这两类问题原本会静默吞掉功能（重复 id 被后者覆盖；非法 stage 让卡片不显示却不报错）。
 
 ## 三、文件说明
@@ -56,7 +56,7 @@ python workbench.py --no-browser
 | `index.html` | 门户页面；静态预览与在线模式共用同一份内容（按 mtime 缓存，改完刷新即生效） |
 | `config.json` | 唯一的工具登记表（`tools`）+ 技能选型罗盘数据（`compass`）+ 今日概况数据源（`meta.ops`）；增删工具只改 `tools` |
 | `workbench.py` | 本地服务 + 白名单启动器 + 只读体检器 + 今日概况只读聚合（`/api/dashboard`） |
-| `state.json` | 18 阶段写作进度（10 主线 + 论文 X 光 8 问；服务端持久化，前端自动同步；首次打开会把浏览器本地勾选推上来） |
+| `state.json` | 按课题分桶的 18 阶段进度（10 主线 + 论文 X 光 8 问；`{"current": 课题, "projects": {...}}`，旧格式自动迁移） |
 | `start-workbench.bat` | Windows 一键启动入口 |
 | 桌面 `科研工作台.lnk` | 真实桌面在 `D:\OneDrive\Desktop`，指向上面 bat；不复制工作台文件 |
 | `.git/`（本地仓库） | 2026-12-06 起版本管理；替代散落的 `*.bak-*`，回滚用 `git diff` / `git checkout`。`.gitignore` 忽略 `__pycache__`、`*.bak-*`、`state.json` |
@@ -118,14 +118,25 @@ python workbench.py --no-browser
 
 改了什么（全部可回滚，改动前已 `git commit` 基线）：
 
+第一轮：
+
 1. 新增 `/api/dashboard` 与页面「今日概况」芯片栏：雷达今日/最近一次、记忆库条数、技能索引项数、D 盘剩余（<12% 黄警）；数据源在 `config.json → meta.ops`。
 2. 新增工具 `radar-digest`（输入层，`file` 类型），一键看最近一批文献摘要。
 3. 健壮性：启动前先探测端口并给出人话提示；`index.html` 按 mtime 缓存（不再每次读盘）；内联 SVG favicon，消除 `/favicon.ico` 的 501。
 4. `daily_radar.py` 加 `sys.path` 保护：从其它 cwd / 包装脚本启动时不再 `No module named 'triage'`（12-04 摘要里出现过该错误）。
-5. 版本管理：本目录已 `git init`，`.gitignore` 忽略 `__pycache__` / `*.bak-*` / `state.json`；早先散落的 `*.bak-*` 可归档或删除（需授权）。
+5. 版本管理：本目录已 `git init`，`.gitignore` 忽略 `__pycache__` / `*.bak-*` / `state.json`。
 
-待办（未动，等你决定）：
+第二轮（同日，按用户选择）：
 
-- 桌面两个快捷方式指向同一个 `hermes-agent-cn-desktop.exe`（`科研平台 HermesSci.lnk` 与 `Hermes Agent CN Desktop.lnk`），可删一个。
-- `radar/digest.md` 已按 600KB 轮转到 `digest-prev.md`（脚本自带）；若想按月归档可再改脚本。
-- arXiv 渠道偶发 429/超时（12-04/12-05 摘要中均有），可加退避重试或错开关键词间隔。
+6. **进度按课题分桶**：`state.json` 改为 `{"current": 课题, "projects": {课题: {stages, saved_at}}}`；接口支持 `?project=` 与 POST 带 `project`；课题名 1–40 字、禁路径符号、上限 24 个；旧格式首次读取自动迁到「默认」。前端加下拉 + 「新建课题」，清空只影响当前课题。
+7. **建议先精读**：`/api/dashboard` 解析最近一批摘要里 triage 写下的「🅐 最强断言 / 🅑 量化证据」，取最多 8 条渲染在芯片下方，点击标题到原文；纯读文本，不调模型。
+8. **修 triage 渲染错位**：`daily_radar.py` 原先读 `problem/premise/claim` 旧字段，而 `triage.py` 已改为 `claim_sentence/numbers`，会把三行全渲染成 `-`；现复用 `triage.render_lines`，两处格式由同一函数定义。
+9. **arXiv 限流**：请求由 12s×2 次改为 12s×3 次（退避 3s/6s），失败后再额外退避 2–6s；连续 2 次失败仍熔断，不拖垮整体预算。
+10. 旧 `*.bak-*` 归入 `_backup/`（不删除）；`D:\05_Soft\HermesSci` 建本地 git 基线，忽略记忆库 / 技能归档 / 雷达产出。
+11. 同日 20:20 另有会话向 `config.json` 登记了 `studylab-rag` / `firebridge` / `last30days` 三项（现 43/43 全通过）；本次未改动其内容，提交时一并纳入。**注意：本目录可能被其它 AI 会话同时编辑，改前先看 `git status`。**
+
+待办：
+
+- 桌面两个快捷方式指向同一个 `hermes-agent-cn-desktop.exe`；按你的选择**两个都保留**，不再处理。
+- `radar/digest.md` 已按 600KB 轮转到 `digest-prev.md`（脚本自带）；按月归档属可选。
+- 12-06 16:28 那批没有 triage 行（当时抽取被跳过），所以「建议先精读」今日为空；下一批有抽取后会自然出现。
