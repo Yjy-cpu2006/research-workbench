@@ -1,0 +1,106 @@
+# 科研工作台 · 使用说明
+
+位置：`D:\科研工作台\`（2026-12-03 从工作区搬来，符合「C 盘存数据、D 盘装程序」）。
+桌面有 `科研工作台.lnk` 快捷方式（在 OneDrive 重定向后的真实桌面 `D:\OneDrive\Desktop`）；任务栏固定方法见第六节。
+
+一个**本地、只读登记、按需启动**的科研入口。它把本机已有的科研软件与知识目录收拢到一个页面，不复制文件、不改写任何既有配置、不新增开机自启。
+
+## 一、怎么启动
+
+双击 `start-workbench.bat`，浏览器会自动打开 `http://127.0.0.1:8777/`。
+停止服务：回到黑色控制台窗口按 `Ctrl+C`，或直接关窗。
+**没有开机自启、没有后台保活**——只在你需要时启动，用完就停。
+约定：AI 会话里做验证类操作需要服务时临时启动，验证完立即关闭，
+不在会话里常驻，也不主动重启被系统回收的后台实例。
+
+也可以手动运行：
+
+```text
+python workbench.py            启动服务并打开浏览器
+python workbench.py --check    只读体检，不启动任何程序
+python workbench.py --no-browser
+```
+
+直接双击 `index.html` 只能看流程和规则，卡片不显示——卡片由本地服务从配置文件生成，且浏览器不允许从 `file://` 页面启动本地程序。
+
+## 二、它做了什么
+
+- **统一入口**：把 34 项已实测存在的工具/目录按「输入 → 中枢 → 分析 → 输出 → 辅助」五层排好，一键启动或打开。v2 起卡片由 `config.json` 动态生成，不再双份维护。
+- **任务进度**：流水线总览里有 10 阶段勾选面板（含两道橙色门禁）。状态存服务端 `state.json`（`GET/POST /api/pipeline`）并双写浏览器本地，清缓存或换浏览器不丢失；静态预览（file://）仍走本地存储。它只记录流程，不证明实验或结论真实。
+- **规则入口**：九份 GitHub 经验裁剪出的规则文档已登记进对应层级——研究流水线状态机、知识库四层管道规则、文献筛选评分卡、可复现性分级清单、我的技能地图、技能安装快照、库备份与同步风险说明、文献工作流方法规则、可追溯写入纪律；加上之前的完整性门禁清单、课题记忆隔离规则、文献自测卡片。
+- **文献分析 MCP**（2026-12-03）：注册 `obsidian-literature`（obsidian-vault-mcp 3.0.2，D 盘独立 venv），与既有 `zotero-mcp` 并存；stdio 按需拉起、不常驻。Zotero 工具需桌面端本地 API（23119）开启后才可用；MinerU 外部解析未启用。配置备份 `~/.workbuddy/mcp.json.bak-20261203`。
+- **体检**：`/api/health` 与 `--check` 会逐条核对登记路径，缺失项直接标红；启动器只允许白名单 id，不接受任意路径参数。
+- **启动保护**：同一工具 3 秒内不重复启动；登记了 `check_port` 的服务（如本地知识工作台 8776）若已在运行，按钮直接提示「已运行」，不会再开一个。
+- **运行状态可见**（2026-12-03，借鉴 gethomepage 的 siteMonitor）：登记了 `check_port` 的服务卡片显示「● 运行中」，启动成功立即刷新，此后每 15 秒自动更新。
+- **快速搜索**（2026-12-03，借鉴 gethomepage quick search）：顶部搜索框按名称/描述过滤工具卡片，按 `/` 聚焦，Esc 清空。
+- **写操作来源校验**（2026-12-03）：`/api/launch` 只接受本机页面发起的请求（Origin/Host 必须为环回地址），伪造来源直接 403，防 DNS rebinding 与跨站驱动启动。
+- **配置热加载**（2026-12-03）：`config.json` 按 mtime 缓存，改动保存后下一次请求立即生效，无需重启服务。
+- **在线文献服务入口**（2026-12-03）：新增 `url` 类型登记——WisPaper AI 文献检索（wispaper.ai，5 亿+文献 AI 搜索）与 DeepXiv 精读 API（data.rag.ac.cn，分层读 arXiv）；卡片按钮为「打开网页」，scheme 白名单 http/https，不探测连通。科研平台侧已同步接入 DeepXiv 的 MCP（sci-deepxiv，见 D:\05_Soft\HermesSci\mcp\sci_deepxiv_mcp.py，架构参考 github.com/DeepXiv/deepxiv_sdk）。
+- **最近使用**：成功启动的工具会记进浏览器本地存储，页面顶部出现最近 3 项，点击即可再次启动；数据只在本机浏览器里。
+- **每日文献雷达**（2026-12-03）：输入层新增 `python_script` 卡片，一键运行 `D:\05_Soft\HermesSci\radar\daily_radar.py`——三源检索（Europe PMC + arXiv + DeepXiv）→ 去重 → 新文献沉淀进科研平台记忆库，摘要读 `radar\digest\digest.md`，关键词改 `radar\radar.json`。另由 ZCode 定时任务每天 08:00 自动跑一次（当时电脑关机则跳过，不影响下一天）。
+- **规则可见**：页面内置 citekey / project 衔接规则、AI 可信度标记、日常 10 分钟 + 每周 30 分钟节奏，不另写一份容易过期的文档。
+- **服务只在本地**：绑定 `127.0.0.1:8777`，不对外开放，不联网，无第三方依赖。
+- **技能选型罗盘**（2026-12-04）：接入自微信文章《科研 Skill 怎么选？这 11 个超强开源项目，按科研全流程一次讲清》——**只取方法，不装项目**。把文章的六类流程映射到本机实测已有的技能/工具，每类给出「卡在哪一步 → 本机已有 → 一项可检查的交付物 → 判据」；附「新工具验收三问」（能指出具体问题 / 引用可追溯 / 输出便于修改）与跨宿主提醒。数据放在 `config.json` 的 `compass` 字段，`/api/tools` 下发，前端 `renderCompass()` 渲染；可被顶部搜索框过滤。**技能属于 WorkBuddy / ZCode 侧、无可执行路径，故不进 `tools` 登记表、不参与路径体检**，39/39 不受影响。
+- **配置一致性体检**（2026-12-04）：`--check` 现在除逐项路径外，额外报告重复 id 与非法 stage——这两类问题原本会静默吞掉功能（重复 id 被后者覆盖；非法 stage 让卡片不显示却不报错）。
+
+## 三、文件说明
+
+| 文件 | 作用 |
+|---|---|
+| `index.html` | 门户页面；静态预览与在线模式共用同一份内容 |
+| `config.json` | 唯一的工具登记表（`tools`）+ 技能选型罗盘数据（`compass`）；增删工具只改 `tools` |
+| `workbench.py` | 本地服务 + 白名单启动器 + 只读体检器 |
+| `state.json` | 10 阶段写作进度（服务端持久化，前端自动同步；首次打开会把浏览器本地勾选推上来） |
+| `start-workbench.bat` | Windows 一键启动入口 |
+| 桌面 `科研工作台.lnk` | 真实桌面在 `D:\OneDrive\Desktop`，指向上面 bat；不复制工作台文件 |
+
+> 注意：本机桌面被 OneDrive 重定向到 `D:\OneDrive\Desktop`。`C:\Users\huawei\Desktop` 也存在但不是你在资源管理器里看到的桌面；早先在那个位置放的 `科研工作台.cmd` 属遗留文件，可忽略。真正可用的是 OneDrive 桌面上的 `.lnk`。
+
+新增工具时，在 `config.json` 的 `tools` 数组追加一项：
+
+```json
+{
+  "id": "唯一英文 id",
+  "name": "显示名",
+  "stage": "input / hub / analysis / output / support",
+  "kind": "exe / file / folder / python_script",
+  "path": "绝对路径",
+  "desc": "一句话说明"
+}
+```
+
+`python_script` 可加 `interpreter`（指定独立 venv 的 python.exe）、`args`、`cwd`、`check_port`（启动前查端口，已在运行则跳过）。改完运行 `python workbench.py --check` 确认路径有效；页面卡片会自动更新，不需要手改 HTML。
+
+## 四、明确不做的事
+
+- 不修改 Obsidian 库、Zotero 数据目录、Prism / Origin 配置、D 盘既有导航与绘图工具包。
+- 只在真实桌面新建了一个启动入口；不改开机自启、不写注册表、不动系统服务。`.lnk` 由 Windows 系统接口（IShellLinkW + IPersistFile）生成，含完整目标 IDList；已用 `IShellLinkW::GetPath` 验证目标可解析，并模拟双击冷启动实测通过。
+- 不复制文献 PDF，不替用户生成或改写任何科研笔记。
+- 不安装 GitHub 上的任何模板；GitHub 只作为经验来源（见下）。
+
+## 五、经验来源
+
+本机 `D:\OneDrive\文档\Obsidian Vault\00_总览\平台工作流说明.md` 已记录 ZotLit、Better BibTeX、Zotero 高亮颜色语义等 github 实践。本次新增参考：
+
+- `Data-Science-Center-UB/Obsidian-for-Researchers`：分层的「练习 → 可直接使用的 vault」结构，对应本工作台「说明页 + 可用入口」双层交付。
+- `jdfetterly/ai-trends-vault`：`vault/config + vault/dashboards + scripts` 的「配置单一来源 + 仪表盘 + 自检脚本」范式，对应本工作台的 `config.json` + 门户 + `--check`。
+- `alxthor/Obsidian-for-Researchers`：Zettelkasten 与 Zotero 7+ 的连接思路，进一步印证 citekey 作为锚点的必要性。
+
+这些仓库没有被下载或合并进本机，只提炼结构思路。
+
+## 六、固定到任务栏（手动一步）
+
+桌面入口已经是 `.lnk`，可直接固定：
+
+1. 在真实桌面（`D:\OneDrive\Desktop`）右键 `科研工作台` → **固定到任务栏**。
+2. 想让图标好看点，可右键 → 属性 → 更改图标，选一个 `.ico`。
+
+我没有代你改任务栏；这一步必须由你在桌面上点，避免误动别的图标。
+
+## 七、已知边界
+
+- 浏览器安全限制：`file://` 页面不能启动 exe，必须走本地服务。
+- 启动的是「按需」进程，不做进程存活监控；若程序未出现，请检查它是否已在运行。
+- `local-workbench` 服务首次启动会在自己的 `data/` 目录生成 `store.json`（由它自己的代码创建）；本工作台不代写该文件。
+- 最近使用记录存在浏览器 localStorage，只在本机；清浏览器数据会清空，不影响工具本身。
+- 本工作台只做登记与启动，不承担备份职责。磁盘清理、软件卸载、自启禁用等优化动作一律先出方案、经明确授权后再执行。
