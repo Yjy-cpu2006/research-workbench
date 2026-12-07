@@ -4,15 +4,15 @@
   1. 科研工作台健康监控：跑 workbench.py --check，掉线则记录
   2. 课题文献检索：读雷达 radar.json 的关键词，分批调 firebridge search 入库
 
-关键词不写死，直接读 D:\\05_Soft\\HermesSci\\radar\\radar.json（单一事实来源，
+关键词不写死，直接读 config.json meta.bases 展开后的 radar.json（单一事实来源，
 雷达改词本任务自动跟上）。firebridge 未认证可用，零 API Key。
 
 用法：
     python daily_watch.py [--dry-run]    # --dry-run 只体检不检索
 
 落盘：
-    D:\\StudyLab\\literature\\logs\\daily_watch_YYYYMMDD.log   执行日志
-    D:\\科研工作台\\tasks_state\\daily_watch_state.json        最近一次状态（供看板读）
+    <study>/literature/logs/daily_watch_YYYYMMDD.log   执行日志
+    <repo>/tasks_state/daily_watch_state.json            最近一次状态（供看板读）
 """
 from __future__ import annotations
 

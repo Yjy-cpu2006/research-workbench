@@ -2,7 +2,7 @@
 """
 科研工作台 · StudyLab 文献脚本单元测试
 
-覆盖 D:\StudyLab\literature\scripts 里被 daily_watch 依赖的两个模块：
+覆盖 ${study}/literature/scripts 里被 daily_watch 依赖的两个模块：
 - paper_eval.py：逐篇评估（SYSTEM/PROMPT 模板、JSON 容错、字段降级、精选）
 - paper_fetch.py：EBI 全文获取（安全 GET、PMCID 解析、JATS→Markdown）
 
@@ -24,7 +24,9 @@ from pathlib import Path
 from unittest import mock
 
 # StudyLab 工具模块不在 sys.path 里（daily_watch.py 也手动加）
-sys.path.insert(0, str(Path(r"D:\StudyLab\literature\scripts")))
+# 路径不写死：优先 ${study}/literature/scripts 环境变量，回落仓库根的兄弟目录
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent
+                       / "StudyLab" / "literature" / "scripts"))
 
 import paper_eval  # noqa: E402
 import paper_fetch  # noqa: E402
