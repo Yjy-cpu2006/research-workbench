@@ -17,6 +17,14 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 _VAR_RE = re.compile(r"\$\{([^}]+)\}")
+# Windows 盘符路径（D:\、C:/）在 POSIX 上 is_absolute() 返回 False，
+# 但它们语义上就是绝对路径——跨平台判定不能只靠 is_absolute。
+_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _is_abs(p: str) -> bool:
+    """跨平台的绝对路径判定：POSIX 绝对 / Windows 盘符 / UNC 都算。"""
+    return p.startswith(("/", "\\")) or bool(_DRIVE_RE.match(p)) or p.startswith("\\\\")
 
 
 def _lookup_var(key, bases):
@@ -67,9 +75,8 @@ def _resolve_one(value, bases):
     if not is_pure_path:
         return out
     out = os.path.normpath(out)
-    p = Path(out)
-    if not p.is_absolute():
-        out = str((BASE / p).resolve())
+    if not _is_abs(out):   # 跨平台判定，Windows 盘符在 Linux 上也算绝对
+        out = str((BASE / Path(out)).resolve())
     return out
 
 
@@ -93,12 +100,13 @@ def _resolve_bases(raw_bases):
         if not changed:
             break
     # 相对路径相对仓库根补绝对：bases 的语义是「目录位置」，
-    # 相对写法（../StudyLab）在加载时就该变成可用的绝对路径
+    # 相对写法（../StudyLab）在加载时就该变成可用的绝对路径。
+    # 用 _is_abs 而非 is_absolute()：D:\... 在 Linux 上也要视为绝对，
+    # 否则会被错误拼上 BASE。
     for k, v in list(bases.items()):
         if isinstance(v, str) and v and not v.startswith("${"):
-            p = Path(v)
-            if not p.is_absolute():
-                bases[k] = str((BASE / p).resolve())
+            if not _is_abs(v):
+                bases[k] = str((BASE / Path(v)).resolve())
     return bases
 
 
