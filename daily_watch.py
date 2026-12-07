@@ -126,15 +126,20 @@ def load_keywords() -> list[str]:
     return kws
 
 
-def _write_report(top: list[dict], judged_n: int, keeps_n: int, skips_n: int,
-                  unsure_n: int, zotero: dict) -> None:
+def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
+                  unsure_n: int, zotero: dict,
+                  note: str | None = None) -> None:
     """写日报（思考型产物，每篇带判断依据与证据原文）。
 
     独立出来让 _eval_and_report 的每一条退出路径都能落盘，而不用把
     整段报告逻辑复制多份——日报是当天的唯一产出，必须落盘。
+    note 用于在日报开头标注本次为何没有评估结果（捞空/崩了/模型离线）。
     """
     today = datetime.datetime.now().strftime("%Y-%m-%d")
-    report = [f"# 文献日报 · {today}", "",
+    report = [f"# 文献日报 · {today}", ""]
+    if note:
+        report += [note, ""]
+    report += [
               f"候选 {judged_n} 篇（近 3 年，雷达关键词）｜"
               f"keep={keeps_n} skip={skips_n} unsure={unsure_n}", "",
               "评估模型 gemma3:4b（本地 CPU，逐篇判断）；"
@@ -161,7 +166,8 @@ def _write_report(top: list[dict], judged_n: int, keeps_n: int, skips_n: int,
         else:
             report.append(f"- **全文**: 未获取（{ft.get('error', '未尝试') if isinstance(ft, dict) else '未尝试'}）")
         report.append("")
-    if not top:
+    if not top and not note:
+        # 没传 note（正常流程但全部 skip）时给默认解释
         if judged_n == 0:
             report.append("今日无候选——检索未捞到文献。")
         else:
@@ -172,19 +178,6 @@ def _write_report(top: list[dict], judged_n: int, keeps_n: int, skips_n: int,
     report_path = REPORT_DIR / f"daily_watch_{today}.md"
     report_path.write_text("\n".join(report), encoding="utf-8")
     log(f"  日报 → {report_path}")
-
-
-def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
-    """逐篇评估 → 精选 → 写日报。这是「思考型」环节。
-
-    评估、全文获取、Zotero 入库各自兜底：任一环节崩了日报仍落盘——
-    日报是当天的唯一产出，不能因为下游挂了就整段消失。
-    """
-    if not candidates:
-        log("  候选池为空，跳过评估")
-        # 仍写一份空日报，让"今天没捞到东西"有记录可查，而不是静默无产出
-        _write_report([], 0, 0, 0, 0, {"ok": 0, "failed": 0, "skipped": 0, "notes": 0})
-        return {"status": "skipped", "candidates": 0, "top": []}
 
 
 def _parse_papers_from_file(path: Path, query: str = "") -> list[dict]:
@@ -227,9 +220,17 @@ def _parse_papers_from_file(path: Path, query: str = "") -> list[dict]:
 
 
 def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
-    """逐篇评估 → 精选 → 写日报。这是「思考型」环节。"""
+    """逐篇评估 → 精选 → 写日报。这是「思考型」环节。
+
+    每条退出路径都调 _write_report：任一环节崩了日报仍落盘，
+    status 字段区分「没捞到 / 评估崩了 / 拉不起模型」三种情形。
+    """
+    _empty = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0}
     if not candidates:
         log("  候选池为空，跳过评估")
+        # 仍写一份空日报，让"今天没捞到东西"有记录可查，而不是静默无产出
+        _write_report([], 0, 0, 0, 0, _empty,
+                      note="今日无候选——检索未捞到文献。")
         return {"status": "skipped", "candidates": 0, "top": []}
 
     # 候选上限：按来源 query 分组、每组取前 EVAL_PER_KW 篇（保持课题覆盖）
@@ -249,14 +250,14 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
         import paper_eval
     except Exception as e:
         log(f"  ✗ paper_eval 导入失败: {e}")
-        _write_report([], len(candidates), 0, 0, 0,
-                      {"ok": 0, "failed": 0, "skipped": 0, "notes": 0})
+        _write_report([], len(candidates), 0, 0, 0, _empty,
+                      note=f"评估未进行：paper_eval 导入失败（{str(e)[:80]}）。")
         return {"status": "error", "candidates": len(candidates), "top": []}
 
     if not _ensure_ollama():
         log("  ✗ Ollama 离线，评估跳过（候选已落 inbox，可手动 lit ingest）")
-        _write_report([], len(candidates), 0, 0, 0,
-                      {"ok": 0, "failed": 0, "skipped": 0, "notes": 0})
+        _write_report([], len(candidates), 0, 0, 0, _empty,
+                      note="评估未进行：Ollama 离线，候选已落 inbox，可手动 lit ingest。")
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
     log(f"  ▸ 逐篇评估 {len(candidates)} 篇（gemma3:4b，约 {len(candidates) * 25}s）")
@@ -324,7 +325,8 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
                      "novelty": p.get("judgment", {}).get("novelty", ""),
                      "fulltext": (p.get("fulltext") or {}).get("path")}
                     for p in top],
-            "report": str(report_path)}
+            "report": str(REPORT_DIR / f"daily_watch_"
+                          f"{datetime.datetime.now().strftime('%Y-%m-%d')}.md")}
 
 
 def _source_to_identifier(source: str) -> str | None:
