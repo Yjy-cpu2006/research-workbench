@@ -57,14 +57,14 @@ python workbench.py --no-browser
 | 文件 | 作用 |
 |---|---|
 | `index.html` | 门户页面；静态预览与在线模式共用同一份内容（按 mtime 缓存，改完刷新即生效） |
-| `config.json` | 唯一的工具登记表（`tools`）+ 技能选型罗盘数据（`compass`）+ 今日概况数据源（`meta.ops`）；增删工具只改 `tools` |
+| `config.json` | 唯一的工具登记表（`tools`）+ 技能选型罗盘数据（`compass`）+ 今日概况数据源（`meta.ops`）+ 本机路径默认值（`meta.bases`）；增删工具只改 `tools` |
+| `paths.py` | **路径解析层**（2026-12-07 脱敏）：config.json 只存 `${var}` 占位，本机绝对路径集中在 `meta.bases`，加载时展开；同名环境变量可覆盖 |
 | `workbench.py` | 本地服务 + 白名单启动器 + 只读体检器 + 今日概况只读聚合（`/api/dashboard`） |
 | `state.json` | 按课题分桶的 18 阶段进度（10 主线 + 论文 X 光 8 问；`{"current": 课题, "projects": {...}}`，旧格式自动迁移） |
 | `start-workbench.bat` | Windows 一键启动入口 |
 | `daily_watch.py` | **WorkBuddy 定时任务入口**（2026-12-07 思考型升级）：Windows 任务计划程序每日 12:00 唤起；五步=工作台只读体检（`--check`）→ 近 3 年检索（48 候选）→ `paper_eval.py` 逐篇评估（gemma3:4b）→ **Top3 全文获取**（`paper_fetch.py` 走 EBI EuropePMC）→ 日报 + 入库；状态落 `tasks_state/daily_watch_state.json`，`/api/dashboard` 与门户「定时巡检」芯片只读展示。`--dry-run` 只体检不检索 |
 | `D:\StudyLab\literature\scripts\paper_eval.py` | **逐篇评估器**：gemma3:4b 对候选池逐篇输出结构化 JSON（verdict/novelty/evidence 原文/detractor），防幻觉三原则，供 daily_watch 调用 |
-| `D:\StudyLab\literature\scripts\paper_fetch.py` | **全文获取器**：按 pmcid:/pmid:/doi: 解析 PMCID → EBI fullTextXML（JATS）→ 可读 Markdown。PMC 直链 PDF 被反爬（JS 跳转拦截页），EBI REST 直连可达（HTTP 200）；defusedxml 解析防 XXE；5xx/超时退避重试。输出 `papers/YYYY-MM-DD/<pmcid>_<标题>.md`（用户看）+ `inbox/全文_<pmcid>_<标题>.md`（入库问答） |
-| `文献雷达`（Zotero 分类，键 `6EJMDI2M`） | **每日论文+思路归档处**：daily_watch 的 Top3 按 DOI/PMID 自动入库（前置去重 + `skipExisting` 兜底），每篇条目下挂「评估思路」子笔记（write_note，含判定/创新点/证据原文/短板/理由/全文路径）。Zotero 未运行时任务自动拉起（不依赖 09:55 的启动任务） |
+| `D:\StudyLab\literature\scripts\paper_fetch.py` | **全文获取器**：按 pmcid:/pmid:/doi: 解析 PMCID → EBI fullTextXML（JATS）→ 可读 Markdown。PMC 直链 PDF 被反爬（JS 跳转拦截页），EBI REST 直连可达（HTTP 200）；defusedxml 解析防 XXE；5xx/超时退避重试。输出 `papers/YYYY-MM-DD/<pmcid>_<标题>.md`（用户看）+ `inbox/全文_<pmcid>_<标题>.md`（入库问答） || `文献雷达`（Zotero 分类，键 `6EJMDI2M`） | **每日论文+思路归档处**：daily_watch 的 Top3 按 DOI/PMID 自动入库（前置去重 + `skipExisting` 兜底），每篇条目下挂「评估思路」子笔记（write_note，含判定/创新点/证据原文/短板/理由/全文路径）。Zotero 未运行时任务自动拉起（不依赖 09:55 的启动任务） |
 | 桌面 `科研工作台.lnk` | 真实桌面在 `D:\OneDrive\Desktop`，指向上面 bat；不复制工作台文件 |
 | `.git/`（本地仓库） | 2026-12-06 起版本管理；替代散落的 `*.bak-*`，回滚用 `git diff` / `git checkout`。`.gitignore` 忽略 `__pycache__`、`*.bak-*`、`state.json` |
 
@@ -78,10 +78,13 @@ python workbench.py --no-browser
   "name": "显示名",
   "stage": "input / hub / analysis / output / support",
   "kind": "exe / file / folder / python_script",
-  "path": "绝对路径",
+  "path": "${hermes}\\radar\\daily_radar.py",
   "desc": "一句话说明"
 }
 ```
+
+> 路径写 `${var}\\...` 占位（默认值在 `meta.bases`），**不要直接写 `D:\\...`**——
+> 这是为了仓库可以公开而不泄露本机目录结构。`paths.py` 在加载时展开。
 
 `python_script` 可加 `interpreter`（指定独立 venv 的 python.exe）、`args`、`cwd`、`check_port`（启动前查端口，已在运行则跳过）。改完运行 `python workbench.py --check` 确认路径有效；页面卡片会自动更新，不需要手改 HTML。
 
