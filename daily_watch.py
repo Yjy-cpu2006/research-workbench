@@ -663,8 +663,16 @@ def run_firebridge(keywords: list[str], size: int,
 
 def _ingest() -> bool:
     """ingest 入库：Ollama 离线时由 _ensure_ollama 先拉起；仍失败则跳过，
-    inbox 文件保留，下次手动 lit ingest。"""
+    inbox 文件保留，下次手动 lit ingest。
+
+    ingest.py 首行就查 Ollama（litlib.ollama_alive），离线时直接
+    打印一句提示并返回 1——不先拉起的话，日志里只剩一个空"✗ ingest 失败"
+    排不出方向（2026-12-07 00:24 那场就是）。
+    """
     log("  ▸ ingest 入库")
+    if not _ensure_ollama():
+        log("  ✗ Ollama 离线，ingest 跳过（候选已落 inbox，可手动 lit ingest）")
+        return False
     try:
         proc = subprocess.run(
             [str(VENV_PY), "ingest.py"],

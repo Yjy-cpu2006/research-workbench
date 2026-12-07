@@ -259,6 +259,31 @@ class TestZoteroAdd(unittest.TestCase):
             self.assertEqual(r["ok"], 0)
 
 
+class TestIngest(unittest.TestCase):
+    """_ingest：Ollama 离线时先拉起，避免 00:24 那场空"✗ ingest 失败"。"""
+
+    def test_ollama_offline_skips_ingest(self):
+        # ingest.py 首行就查 Ollama，离线直接 return 1，日志只剩空失败——
+        # _ingest 先调 _ensure_ollama，拉不起就跳过并写清原因
+        with mock.patch("daily_watch._ensure_ollama", return_value=False), \
+             mock.patch("daily_watch.log") as log, \
+             mock.patch("daily_watch.subprocess.run") as run:
+            res = daily_watch._ingest()
+        self.assertFalse(res)
+        run.assert_not_called()   # 不执行 ingest.py，省一次空跑
+        msgs = [c.args[0] for c in log.call_args_list]
+        self.assertIn("  ✗ Ollama 离线，ingest 跳过（候选已落 inbox，可手动 lit ingest）",
+                      msgs)
+
+    def test_ollama_online_runs_ingest(self):
+        with mock.patch("daily_watch._ensure_ollama", return_value=True), \
+             mock.patch("daily_watch.log"):
+            fake = mock.Mock(returncode=0, stdout="完成：12 篇入库\n", stderr="")
+            with mock.patch("daily_watch.subprocess.run", return_value=fake):
+                res = daily_watch._ingest()
+        self.assertTrue(res)
+
+
 class TestEvalAndReport(unittest.TestCase):
     """_eval_and_report：核心加固——eval_batch 失败时日报仍落盘。"""
 
@@ -300,10 +325,93 @@ class TestEvalAndReport(unittest.TestCase):
     def test_empty_candidates_skipped(self):
         mock_eval = mock.Mock()
         mock_fetch = mock.Mock()
-        with mock.patch("daily_watch.log"):
+        with mock.patch("daily_watch.log"), \
+             mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report):
             res = daily_watch._eval_and_report([], top_limit=3)
             self.assertEqual(res["status"], "skipped")
             self.assertEqual(res["candidates"], 0)
+            # 空候选也落盘：让"今天没捞到"有记录，而不是静默无产出
+            files = list(self.tmp_report.glob("daily_watch_*.md"))
+            self.assertEqual(len(files), 1)
+
+    def test_empty_candidates_report_says_no_candidates(self):
+        # 日报正文要区分"没捞到"和"捞到但全 skip"，方便人一眼定位瓶颈
+        with mock.patch("daily_watch.log"), \
+             mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report):
+            daily_watch._eval_and_report([], top_limit=3)
+        text = (self.tmp_report / sorted(
+            self.tmp_report.glob("daily_watch_*.md"))[0]).read_text(
+            encoding="utf-8")
+        self.assertIn("今日无候选——检索未捞到文献。", text)
+
+    def test_paper_eval_import_failure_still_writes_report(self):
+        # paper_eval 模块不存在/损坏 → 日报仍写，status=error 而非崩掉
+        with mock.patch.dict(sys.modules, {"paper_eval": None}), \
+             mock.patch("daily_watch.log"), \
+             mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report):
+            res = daily_watch._eval_and_report(
+                [{"title": "P", "source": "doi:10.1/x"}], top_limit=3)
+        self.assertEqual(res["status"], "error")
+        self.assertEqual(res["candidates"], 1)
+        self.assertEqual(res["top"], [])
+        self.assertEqual(len(list(self.tmp_report.glob("daily_watch_*.md"))), 1)
+
+    def test_ollama_offline_still_writes_report(self):
+        # Ollama 拉不起来 → 跳过评估，日报仍写
+        with mock.patch("daily_watch._ensure_ollama", return_value=False), \
+             mock.patch("daily_watch.log"), \
+             mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report):
+            res = daily_watch._eval_and_report(
+                [{"title": "P", "source": "doi:10.1/x"}], top_limit=3)
+        self.assertEqual(res["status"], "ollama_offline")
+        self.assertEqual(len(list(self.tmp_report.glob("daily_watch_*.md"))), 1)
+
+    def test_pick_top_failure_still_writes_report(self):
+        # 精选环节异常 → 空 top，日报仍写
+        mock_eval = mock.Mock()
+        mock_eval.eval_batch.return_value = [
+            {"title": "K", "source": "doi:10.1/k",
+             "judgment": {"verdict": "keep", "novelty": "n",
+                          "evidence": "e", "detractor": "d", "why": "w"}}]
+        mock_eval.pick_top.side_effect = Exception("pick boom")
+        mock_fetch = mock.Mock()
+        with mock.patch.dict(sys.modules,
+                             {"paper_eval": mock_eval,
+                              "paper_fetch": mock_fetch}), \
+             mock.patch("daily_watch._ensure_ollama", return_value=True), \
+             mock.patch("daily_watch._zotero_add",
+                        return_value={"ok": 0, "failed": 0,
+                                      "skipped": 0, "notes": 0}), \
+             mock.patch("daily_watch.log"), \
+             mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report):
+            res = daily_watch._eval_and_report(
+                [{"title": "K", "source": "doi:10.1/k"}], top_limit=3)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["top"], [])
+        self.assertEqual(len(list(self.tmp_report.glob("daily_watch_*.md"))), 1)
+
+    def test_zotero_add_failure_still_writes_report(self):
+        # Zotero 入库异常 → 日志记录，日报仍写
+        mock_eval = mock.Mock()
+        mock_eval.eval_batch.return_value = [
+            {"title": "K", "source": "doi:10.1/k",
+             "judgment": {"verdict": "keep", "novelty": "n",
+                          "evidence": "e", "detractor": "d", "why": "w"}}]
+        mock_eval.pick_top.return_value = []
+        mock_fetch = mock.Mock()
+        with mock.patch.dict(sys.modules,
+                             {"paper_eval": mock_eval,
+                              "paper_fetch": mock_fetch}), \
+             mock.patch("daily_watch._ensure_ollama", return_value=True), \
+             mock.patch("daily_watch._zotero_add",
+                        side_effect=Exception("zotero boom")), \
+             mock.patch("daily_watch.log"), \
+             mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report):
+            res = daily_watch._eval_and_report(
+                [{"title": "K", "source": "doi:10.1/k"}], top_limit=3)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["zotero"]["failed"], 0)
+        self.assertEqual(len(list(self.tmp_report.glob("daily_watch_*.md"))), 1)
 
     def test_normal_flow(self):
         # 正常评估 → keep/skip 统计 + 日报
