@@ -20,13 +20,26 @@ _VAR_RE = re.compile(r"\$\{([^}]+)\}")
 
 
 def _lookup_var(key, bases):
-    """查环境变量（不区分大小写：HERMES / hermes 都认），再回退 bases。"""
+    """查环境变量（不区分大小写：HERMES / hermes 都认），再回退 bases。
+
+    Windows 专属变量（LOCALAPPDATA 等）在 Linux 上不存在时，回落到
+    POSIX 等价物，让 ${LOCALAPPDATA} 这类占位在两类机器上都能展开。
+    """
     val = os.environ.get(key)
     if val:
         return val
     for k, v in os.environ.items():
         if k.lower() == key.lower() and v:
             return v
+    posix_eq = {
+        "localappdata": os.path.expanduser("~/.local/share"),
+        "appdata": os.path.expanduser("~/.config"),
+        "userprofile": os.path.expanduser("~"),
+        "systemroot": "/",
+    }
+    low = key.lower()
+    if low in posix_eq:
+        return posix_eq[low]
     return bases.get(key)
 
 
