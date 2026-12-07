@@ -108,6 +108,8 @@ class TestLaunch(unittest.TestCase):
     def test_url_local_scheme(self):
         tool = {"id": "x", "name": "X", "kind": "url",
                 "path": "https://example.com"}
+        if not hasattr(os, "startfile"):
+            self.skipTest("os.startfile 是 Windows 专属 API")
         with mock.patch("workbench.os.startfile") as sf:
             r = workbench.launch(tool)
         self.assertTrue(r["ok"])
