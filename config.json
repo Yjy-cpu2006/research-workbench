@@ -7,10 +7,31 @@
     "host": "127.0.0.1",
     "principle": "只登记、只启动、不修改任何现有软件配置；所有路径均来自本机实测。",
     "ops": {
-      "radar_dir": "D:\\05_Soft\\HermesSci\\radar",
-      "memory_db": "D:\\05_Soft\\HermesSci\\sci-memory\\memory.db",
-      "skills_index": "D:\\05_Soft\\HermesSci\\skills-index.json",
-      "disk": "D:\\"
+      "radar_dir": "${hermes}\\radar",
+      "memory_db": "${hermes}\\sci-memory\\memory.db",
+      "skills_index": "${hermes}\\skills-index.json",
+      "disk": "${windows_drive}"
+    },
+    "bases": {
+      "inklet_env": "D:\\科研绘图\\_runtime\\inklet-env\\Scripts",
+      "hermes": "D:\\05_Soft\\HermesSci",
+      "obsidian": "D:\\OneDrive\\文档\\Obsidian Vault",
+      "study": "D:\\StudyLab",
+      "soft": "D:\\05_软件",
+      "zotero_sw": "D:\\软件_科研工具\\Zotero",
+      "research_tools": "D:\\软件_科研工具",
+      "obsidian_sw": "D:\\软件_Obsidian笔记",
+      "draw": "D:\\科研绘图",
+      "github_cp": "D:\\GithubCoplit",
+      "inkstone": "D:\\inkstone-destop",
+      "localwb": "D:\\local-workbench",
+      "dd_nav": "D:\\00_导航",
+      "python314": "C:\\Users\\huawei\\AppData\\Local\\Programs\\Python\\Python314",
+      "localappdata": "C:\\Users\\huawei\\AppData\\Local",
+      "workbuddy": "C:\\Users\\huawei\\.workbuddy\\skills\\daily-paper-zotero\\scripts",
+      "zcode_skills": "C:\\Users\\huawei\\.zcode\\skills",
+      "system32": "C:\\Windows\\System32",
+      "windows_drive": "D:\\"
     }
   },
   "stages": [
@@ -62,9 +83,9 @@
       "name": "每日文献雷达",
       "stage": "input",
       "kind": "python_script",
-      "path": "D:\\05_Soft\\HermesSci\\radar\\daily_radar.py",
-      "interpreter": "C:\\Users\\huawei\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
-      "cwd": "D:\\05_Soft\\HermesSci\\radar",
+      "path": "${hermes}\\radar\\daily_radar.py",
+      "interpreter": "${python314}\\python.exe",
+      "cwd": "${hermes}\\radar",
       "desc": "三源检索（Europe PMC + arXiv + DeepXiv）→ 去重 → 新文献沉淀进 sci-memory；摘要读 radar\\digest\\digest.md，关键词改 radar\\radar.json。"
     },
     {
@@ -72,7 +93,7 @@
       "name": "雷达摘要（最新一批）",
       "stage": "input",
       "kind": "file",
-      "path": "D:\\05_Soft\\HermesSci\\radar\\digest\\digest.md",
+      "path": "${hermes}\\radar\\digest\\digest.md",
       "desc": "每日雷达沉淀下来的新文献清单，按主题分组；只读，不触发检索。"
     },
     {
@@ -80,7 +101,7 @@
       "name": "论文 X 光 · 8 组提示词",
       "stage": "input",
       "kind": "file",
-      "path": "D:\\05_Soft\\HermesSci\\xray\\prompts.md",
+      "path": "${hermes}\\xray\\prompts.md",
       "desc": "①真问题 ②隐含前提 ③创新点 ④结论-证据映射 ⑤失效场景 ⑥审稿质疑 ⑦后续方向 ⑧迁移；每条都有合格线，末尾附证据纪律与入库 JSON 契约。"
     },
     {
@@ -88,9 +109,9 @@
       "name": "摘要级三问（补跑）",
       "stage": "input",
       "kind": "python_script",
-      "path": "D:\\05_Soft\\HermesSci\\radar\\triage.py",
-      "interpreter": "C:\\Users\\huawei\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
-      "cwd": "D:\\05_Soft\\HermesSci\\radar",
+      "path": "${hermes}\\radar\\triage.py",
+      "interpreter": "${python314}\\python.exe",
+      "cwd": "${hermes}\\radar",
       "args": [
         "--from-digest"
       ],
@@ -101,9 +122,9 @@
       "name": "精读入库与统计",
       "stage": "input",
       "kind": "python_script",
-      "path": "D:\\05_Soft\\HermesSci\\xray\\xray_store.py",
-      "interpreter": "C:\\Users\\huawei\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
-      "cwd": "D:\\05_Soft\\HermesSci\\xray",
+      "path": "${hermes}\\xray\\xray_store.py",
+      "interpreter": "${python314}\\python.exe",
+      "cwd": "${hermes}\\xray",
       "args": [
         "--status"
       ],
@@ -114,7 +135,7 @@
       "name": "Zotero",
       "stage": "input",
       "kind": "exe",
-      "path": "D:\\软件_科研工具\\Zotero\\zotero.exe",
+      "path": "${zotero_sw}\\zotero.exe",
       "desc": "唯一文献主库；Better BibTeX 9.0.77 已激活，citekey 是跨软件锚点。"
     },
     {
@@ -122,7 +143,7 @@
       "name": "Zotero 数据目录",
       "stage": "input",
       "kind": "folder",
-      "path": "D:\\软件_科研工具\\Zotero\\Zoterodates",
+      "path": "${zotero_sw}\\Zoterodates",
       "desc": "PDF 原件只存这里；只读层，不复制进 Obsidian 库。"
     },
     {
@@ -130,7 +151,7 @@
       "name": "知云翻译",
       "stage": "input",
       "kind": "exe",
-      "path": "D:\\软件_科研工具\\ZhiYunTranslator.exe",
+      "path": "${research_tools}\\ZhiYunTranslator.exe",
       "desc": "划词翻译与快速泛读筛文献；与小绿鲸分工，不做精读笔记。"
     },
     {
@@ -138,7 +159,7 @@
       "name": "小绿鲸英文文献阅读器",
       "stage": "input",
       "kind": "exe",
-      "path": "D:\\软件_科研工具\\xljsci\\小绿鲸英文文献阅读器.exe",
+      "path": "${research_tools}\\xljsci\\小绿鲸英文文献阅读器.exe",
       "desc": "精读与 AI 结构化笔记；产出的笔记回灌 Obsidian，不在两处各攒一份。"
     },
     {
@@ -146,7 +167,7 @@
       "name": "Obsidian",
       "stage": "hub",
       "kind": "exe",
-      "path": "D:\\软件_Obsidian笔记\\Obsidian\\Obsidian.exe",
+      "path": "${obsidian_sw}\\Obsidian\\Obsidian.exe",
       "desc": "知识中枢，库在 D:\\OneDrive\\文档\\Obsidian Vault；已装 Dataview / Templater / ZotLit。"
     },
     {
@@ -154,7 +175,7 @@
       "name": "平台工作流说明",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\平台工作流说明.md",
+      "path": "${obsidian}\\00_总览\\平台工作流说明.md",
       "desc": "四层流水线与 GitHub 经验出处，规则变更先看这一页。"
     },
     {
@@ -162,7 +183,7 @@
       "name": "知识仪表盘",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\知识仪表盘.md",
+      "path": "${obsidian}\\00_总览\\知识仪表盘.md",
       "desc": "文献 / 实验 / 时政 / 心得 / 专注五项指标，数据来自日记 frontmatter。"
     },
     {
@@ -170,7 +191,7 @@
       "name": "文献精读笔记模板",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\05_模板\\文献精读笔记.md",
+      "path": "${obsidian}\\05_模板\\文献精读笔记.md",
       "desc": "文件名 = citekey；AI 起草要标 generated: ai，核对后再标 human-reviewed。"
     },
     {
@@ -178,7 +199,7 @@
       "name": "Origin",
       "stage": "analysis",
       "kind": "exe",
-      "path": "D:\\软件_科研工具\\origin\\Origin64.exe",
+      "path": "${research_tools}\\origin\\Origin64.exe",
       "desc": "仪器原始数据、HPLC 纯度与收率、工艺曲线、谱图拟合。"
     },
     {
@@ -186,7 +207,7 @@
       "name": "GraphPad Prism 10.1.2",
       "stage": "analysis",
       "kind": "exe",
-      "path": "D:\\软件_科研工具\\Graphpad Prism 10.1.2\\prism10_CN.exe",
+      "path": "${research_tools}\\Graphpad Prism 10.1.2\\prism10_CN.exe",
       "desc": "t 检验 / ANOVA / 剂量-反应 / IC50；固定用中文界面，避免两套配置分裂。"
     },
     {
@@ -194,7 +215,7 @@
       "name": "科研绘图入口",
       "stage": "output",
       "kind": "file",
-      "path": "D:\\科研绘图\\启动入口.html",
+      "path": "${draw}\\启动入口.html",
       "desc": "六个在线图库 + Inklet 离线绘图 + 许可署名表，已有独立门户。"
     },
     {
@@ -218,9 +239,9 @@
       "name": "Inklet 离线绘图示例",
       "stage": "output",
       "kind": "python_script",
-      "path": "D:\\科研绘图\\示例输出\\示例_剂量效应曲线.py",
-      "interpreter": "D:\\科研绘图\\_runtime\\inklet-env\\Scripts\\python.exe",
-      "cwd": "D:\\科研绘图",
+      "path": "${draw}\\示例输出\\示例_剂量效应曲线.py",
+      "interpreter": "${inklet_env}\\python.exe",
+      "cwd": "${draw}",
       "desc": "用独立 venv 跑中文剂量-效应曲线，不改动系统 Python 3.14。"
     },
     {
@@ -228,8 +249,8 @@
       "name": "本地知识工作台服务",
       "stage": "support",
       "kind": "python_script",
-      "path": "D:\\local-workbench\\server.py",
-      "cwd": "D:\\local-workbench",
+      "path": "${localwb}\\server.py",
+      "cwd": "${localwb}",
       "check_port": 8776,
       "desc": "仅监听 127.0.0.1:8776，原始资料 / 知识页 / 课题 / 操作记录本地持久化。"
     },
@@ -238,7 +259,7 @@
       "name": "书生·端砚",
       "stage": "support",
       "kind": "exe",
-      "path": "D:\\inkstone-destop\\inkstone.exe",
+      "path": "${inkstone}\\inkstone.exe",
       "desc": "AI 辅助阅读；数据目录在 AppData，不纳入本项目备份范围。"
     },
     {
@@ -246,7 +267,7 @@
       "name": "云析",
       "stage": "support",
       "kind": "exe",
-      "path": "D:\\05_软件\\云析\\YunX-Desktop\\YunX-Desktop.exe",
+      "path": "${soft}\\云析\\YunX-Desktop\\YunX-Desktop.exe",
       "desc": "辅助工具，按需启用；已偏多的开机自启不再新增常驻。"
     },
     {
@@ -254,7 +275,7 @@
       "name": "幽灵下载器",
       "stage": "support",
       "kind": "exe",
-      "path": "D:\\05_软件\\GhostDownloader\\Ghost-Downloader-3.exe",
+      "path": "${soft}\\GhostDownloader\\Ghost-Downloader-3.exe",
       "desc": "大文件下载；GitHub Release 大文件本机限速，优先走项目自建 CDN。"
     },
     {
@@ -262,7 +283,7 @@
       "name": "科研平台 HermesSci",
       "stage": "support",
       "kind": "exe",
-      "path": "C:\\Users\\huawei\\AppData\\Local\\Hermes Agent CN Desktop\\hermes-agent-cn-desktop.exe",
+      "path": "${localappdata}\\Hermes Agent CN Desktop\\hermes-agent-cn-desktop.exe",
       "desc": "AI 科研对话平台：sci-memory 记忆底座 + 深度研究 MCP，数据在 D:\\05_Soft\\HermesSci。"
     },
     {
@@ -270,7 +291,7 @@
       "name": "GitHub Copilot",
       "stage": "support",
       "kind": "exe",
-      "path": "D:\\GithubCoplit\\github.exe",
+      "path": "${github_cp}\\github.exe",
       "desc": "编码智能体工作台（已登录 Yjy-cpu2006）；账号相关的编排任务放这里。"
     },
     {
@@ -278,7 +299,7 @@
       "name": "D 盘导航",
       "stage": "support",
       "kind": "file",
-      "path": "D:\\00_导航\\D盘导航.html",
+      "path": "${dd_nav}\\D盘导航.html",
       "desc": "既有目录导航，避免重复整理；新工作台不改动其中任何文件。"
     },
     {
@@ -286,7 +307,7 @@
       "name": "完整性门禁清单",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\完整性门禁清单.md",
+      "path": "${obsidian}\\00_总览\\完整性门禁清单.md",
       "desc": "写作后 / 修订后强制检查：引用存在、claim-source 对齐、实验来源声明。"
     },
     {
@@ -294,7 +315,7 @@
       "name": "课题记忆隔离规则",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\课题记忆隔离规则.md",
+      "path": "${obsidian}\\00_总览\\课题记忆隔离规则.md",
       "desc": "按课题隔离记忆、可追溯、改前备份；不常驻、不自动归纳。"
     },
     {
@@ -302,7 +323,7 @@
       "name": "文献自测卡片模板",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\05_模板\\文献自测卡片.md",
+      "path": "${obsidian}\\05_模板\\文献自测卡片.md",
       "desc": "材料 → 三问 → 自答 → 原文依据 → 间隔重复；不替代精读笔记。"
     },
     {
@@ -310,7 +331,7 @@
       "name": "研究流水线状态机",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\研究流水线状态机.md",
+      "path": "${obsidian}\\00_总览\\研究流水线状态机.md",
       "desc": "10 阶段 + 两道强制门禁 + 人工确认点；门禁不通过就停，不悄悄往下走。"
     },
     {
@@ -318,7 +339,7 @@
       "name": "知识库四层管道规则",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\知识库四层管道规则.md",
+      "path": "${obsidian}\\00_总览\\知识库四层管道规则.md",
       "desc": "Zotero 唯一事实源、并行课题最多 3、Inbox 每周清空、永久笔记凭记忆写。"
     },
     {
@@ -326,7 +347,7 @@
       "name": "文献筛选评分卡",
       "stage": "input",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\文献筛选评分卡.md",
+      "path": "${obsidian}\\00_总览\\文献筛选评分卡.md",
       "desc": "PaperRank 四维度快速排序 + 100 分可信度验收；决定精读/泛读/跳过。"
     },
     {
@@ -334,7 +355,7 @@
       "name": "我的技能地图",
       "stage": "support",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\我的技能地图.md",
+      "path": "${obsidian}\\00_总览\\我的技能地图.md",
       "desc": "134 个技能按五层归类，标出主力/辅助与九组重叠风险簇。"
     },
     {
@@ -342,7 +363,7 @@
       "name": "技能安装快照",
       "stage": "support",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\技能安装快照.md",
+      "path": "${obsidian}\\00_总览\\技能安装快照.md",
       "desc": "来源/版本/体检结论/卸载方法；新技能逐项报备后再装。"
     },
     {
@@ -350,7 +371,7 @@
       "name": "可复现性分级清单",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\可复现性分级清单.md",
+      "path": "${obsidian}\\00_总览\\可复现性分级清单.md",
       "desc": "铜/银/金三级：环境锁定、数据 SHA256、随机种子、批号 RRID；不装 DVC/Docker/CI。"
     },
     {
@@ -358,7 +379,7 @@
       "name": "库备份与同步风险说明",
       "stage": "support",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\库备份与同步风险说明.md",
+      "path": "${obsidian}\\00_总览\\库备份与同步风险说明.md",
       "desc": "库在 OneDrive，不装 obsidian-git 自动同步；按需手动备份，不常驻。"
     },
     {
@@ -366,7 +387,7 @@
       "name": "文献工作流方法规则",
       "stage": "hub",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\文献工作流方法规则.md",
+      "path": "${obsidian}\\00_总览\\文献工作流方法规则.md",
       "desc": "zoteroKey 稳定身份、五类 Analysis、7 个科研 skill 触发边界；不装 MCP 也能执行。"
     },
     {
@@ -374,7 +395,7 @@
       "name": "可追溯写入纪律",
       "stage": "support",
       "kind": "file",
-      "path": "D:\\OneDrive\\文档\\Obsidian Vault\\00_总览\\可追溯写入纪律.md",
+      "path": "${obsidian}\\00_总览\\可追溯写入纪律.md",
       "desc": "AI 写 Vault 的七道保护：dry-run、暂存、锁、备份、原子替换、事务预览、回滚。"
     },
     {
@@ -382,9 +403,9 @@
       "name": "StudyLab 本地文献 RAG",
       "stage": "input",
       "kind": "python_script",
-      "path": "D:\\StudyLab\\literature\\scripts\\rag_console.cmd",
-      "interpreter": "C:\\Windows\\System32\\cmd.exe",
-      "cwd": "D:\\StudyLab\\literature\\scripts",
+      "path": "${study}\\literature\\scripts\\rag_console.cmd",
+      "interpreter": "${system32}\\cmd.exe",
+      "cwd": "${study}\\literature\\scripts",
       "desc": "全离线文献问答（bge-m3 嵌入 + gemma3:4b）：ingest 入库 PDF/Markdown，ask 带页码出处提问，cross_check 跨文献冲突检测。零 API Key。"
     },
     {
@@ -392,9 +413,9 @@
       "name": "Firecrawl 文献联网检索",
       "stage": "input",
       "kind": "python_script",
-      "path": "D:\\StudyLab\\literature\\scripts\\firebridge_console.cmd",
-      "interpreter": "C:\\Windows\\System32\\cmd.exe",
-      "cwd": "D:\\StudyLab\\literature\\scripts",
+      "path": "${study}\\literature\\scripts\\firebridge_console.cmd",
+      "interpreter": "${system32}\\cmd.exe",
+      "cwd": "${study}\\literature\\scripts",
       "desc": "未认证可用（本机可达）：4300 万篇生物医学摘要语义检索 + 网页搜索（web）+ Bing 兜底（bing，本机直连）；结果写进 StudyLab inbox，lit ingest 后可本地提问。零 API Key。"
     },
     {
@@ -402,9 +423,9 @@
       "name": "last30days 近期热点研究",
       "stage": "input",
       "kind": "python_script",
-      "path": "D:\\StudyLab\\literature\\scripts\\last30days_console.cmd",
-      "interpreter": "C:\\Windows\\System32\\cmd.exe",
-      "cwd": "C:\\Users\\huawei\\.zcode\\skills\\last30days\\scripts",
+      "path": "${study}\\literature\\scripts\\last30days_console.cmd",
+      "interpreter": "${system32}\\cmd.exe",
+      "cwd": "${zcode_skills}\\last30days\\scripts",
       "desc": "近 30 天热点研究：HN/GitHub/Polymarket 实测可用；Reddit/YouTube 已确认本机无法接入（网络封锁+无镜像），不再尝试，网页替代见 firebridge 卡片。"
     }
   ],

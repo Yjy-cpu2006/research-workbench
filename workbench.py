@@ -29,6 +29,8 @@ import urllib.parse
 import webbrowser
 import time
 
+import paths
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 _RELAUNCH = {}
 CONFIG_PATH = os.path.join(BASE, "config.json")
@@ -164,7 +166,11 @@ def load_config():
         mtime = None
     if _CFG_CACHE["cfg"] is None or _CFG_CACHE["mtime"] != mtime:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            _CFG_CACHE["cfg"] = json.load(f)
+            raw = json.load(f)
+        # 2026-12-07 路径脱敏：config.json 只存 ${var} 占位与 meta.bases，
+        # 本机绝对路径在加载时展开；公开仓库不泄露目录结构，换机器只改
+        # meta.bases 或设同名环境变量
+        _CFG_CACHE["cfg"] = paths.resolve_config(raw)
         _CFG_CACHE["mtime"] = mtime
     return _CFG_CACHE["cfg"]
 
