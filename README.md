@@ -57,8 +57,8 @@ python workbench.py --no-browser
 | 文件 | 作用 |
 |---|---|
 | `index.html` | 门户页面；静态预览与在线模式共用同一份内容（按 mtime 缓存，改完刷新即生效） |
-| `config.json` | 唯一的工具登记表（`tools`）+ 技能选型罗盘数据（`compass`）+ 今日概况数据源（`meta.ops`）+ 本机路径默认值（`meta.bases`）；增删工具只改 `tools` |
-| `paths.py` | **路径解析层**（2026-12-07 脱敏）：config.json 只存 `${var}` 占位，本机绝对路径集中在 `meta.bases`，加载时展开；同名环境变量可覆盖 |
+| `config.json` | 唯一的工具登记表（`tools`）+ 技能选型罗盘数据（`compass`）+ 今日概况数据源（`meta.ops`）+ 路径变量默认值（`meta.bases`）；增删工具只改 `tools` |
+| `paths.py` | **路径解析层**（2026-12-07 脱敏）：config.json 只存 `${var}` 占位与相对路径，本机位置零硬编码，加载时展开；同名环境变量可覆盖 |
 | `workbench.py` | 本地服务 + 白名单启动器 + 只读体检器 + 今日概况只读聚合（`/api/dashboard`） |
 | `state.json` | 按课题分桶的 18 阶段进度（10 主线 + 论文 X 光 8 问；`{"current": 课题, "projects": {...}}`，旧格式自动迁移） |
 | `start-workbench.bat` | Windows 一键启动入口 |

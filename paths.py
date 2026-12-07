@@ -65,6 +65,8 @@ def _resolve_bases(raw_bases):
 
     bases 内部还含占位符时直接给 ops 展开，会查到未展开的原始值——
     多轮迭代收敛后再交给 _resolve_one，保证 bases 书写顺序无关。
+    收敛后相对路径（如 ../StudyLab）相对于仓库根补成绝对路径，
+    这样 config.json 可以只写相对位置，公开不泄露盘符布局。
     """
     bases = dict(raw_bases)
     for _ in range(8):
@@ -77,6 +79,13 @@ def _resolve_bases(raw_bases):
                     changed = True
         if not changed:
             break
+    # 相对路径相对仓库根补绝对：bases 的语义是「目录位置」，
+    # 相对写法（../StudyLab）在加载时就该变成可用的绝对路径
+    for k, v in list(bases.items()):
+        if isinstance(v, str) and v and not v.startswith("${"):
+            p = Path(v)
+            if not p.is_absolute():
+                bases[k] = str((BASE / p).resolve())
     return bases
 
 

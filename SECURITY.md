@@ -32,7 +32,9 @@ GitHub 免费账号的**私有仓库**不支持 branch protection rules 与 rule
 
 ## 路径脱敏（2026-12-07）
 
-`config.json` 已不含本机绝对路径：所有路径用 `${var}` 占位
-（`${hermes}/radar/daily_radar.py`），默认值集中在 `meta.bases`，
-同名环境变量可覆盖。公开仓库不再泄露本机目录结构。
-解析逻辑见 `paths.py`。
+`config.json` 已不含任何本机绝对路径：所有工具路径用 `${var}` 占位
+（`${hermes}/radar/daily_radar.py`），`meta.bases` 的值全部是**相对仓库根
+的相对路径**（`../StudyLab`、`../05_Soft/HermesSci`）或 Windows 标准
+环境变量（`${LOCALAPPDATA}`、`${USERPROFILE}`、`${SystemRoot}`）——
+换机器零配置，公开仓库不泄露任何本机目录结构与盘符。
+解析逻辑见 `paths.py`（相对路径相对仓库根展开）。
