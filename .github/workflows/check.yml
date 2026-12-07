@@ -1,9 +1,10 @@
 name: 单元测试与配置体检
 
 # 科研工作台 CI：
-# - 跑标准库单元测试（不依赖本机路径，跨平台可运行）；
-# - 校验 config.json 是合法 JSON（不探路径存在性，避免在 runner 上误报 MISS）。
-# 注意：--check 会逐项核对本地绝对路径，仅适合本机，不纳入 CI。
+# - 跑标准库单元测试（不依赖本机路径与外部服务，跨平台可运行）；
+# - test_lit_scripts 依赖仓库外的 StudyLab 模块，runner 上不存在则跳过；
+# - 校验 config.json 是合法 JSON 且零明文绝对路径（脱敏回归门）。
+# 注意：--check 会逐项核对本地路径存在性，仅适合本机，不纳入 CI。
 
 on:
   push:
@@ -20,8 +21,44 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: 运行单元测试
-        run: python -m unittest test_workbench -v
+      - name: 核心套件（workbench / daily_watch / coverage / paths）
+        run: |
+          python -m unittest test_workbench -v
+          python -m unittest test_daily_watch -v
+          python -m unittest test_coverage -v
+          python -m unittest test_paths -v
 
-      - name: 校验 config.json 合法性
-        run: python -c "import json; json.load(open('config.json', encoding='utf-8')); print('config.json 合法')"
+      - name: StudyLab 脚本套件（模块在仓库外，缺失则跳过）
+        run: |
+          if python -c "import pathlib, sys; sys.exit(0 if pathlib.Path('../StudyLab/literature/scripts/paper_eval.py').is_file() else 1)"; then
+            python -m unittest test_lit_scripts -v
+          else
+            echo "StudyLab 未检出到，跳过 test_lit_scripts（本机开发时本地运行）"
+          fi
+
+      - name: 校验 config.json（合法 + 零明文绝对路径）
+        run: |
+          python - <<'EOF'
+          import json, sys
+          from pathlib import Path
+          cfg = json.load(open('config.json', encoding='utf-8'))
+
+          def scan(node):
+              if isinstance(node, str):
+                  if '${' not in node and \
+                          not node.startswith(('http://', 'https://')) and \
+                          Path(node.replace('/', '\\')).drive:
+                      yield node
+              elif isinstance(node, dict):
+                  for v in node.values():
+                      yield from scan(v)
+              elif isinstance(node, list):
+                  for v in node:
+                      yield from scan(v)
+
+          found = list(scan(cfg))
+          if found:
+              print('config.json 含明文绝对路径，公开前必须脱敏:', found)
+              sys.exit(1)
+          print('config.json 合法且零明文绝对路径')
+          EOF

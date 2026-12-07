@@ -17,16 +17,37 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 _VAR_RE = re.compile(r"\$\{([^}]+)\}")
+# Windows 盘符路径（D:\、C:/）在 POSIX 上 is_absolute() 返回 False，
+# 但它们语义上就是绝对路径——跨平台判定不能只靠 is_absolute。
+_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _is_abs(p: str) -> bool:
+    """跨平台的绝对路径判定：POSIX 绝对 / Windows 盘符 / UNC 都算。"""
+    return p.startswith(("/", "\\")) or bool(_DRIVE_RE.match(p)) or p.startswith("\\\\")
 
 
 def _lookup_var(key, bases):
-    """查环境变量（不区分大小写：HERMES / hermes 都认），再回退 bases。"""
+    """查环境变量（不区分大小写：HERMES / hermes 都认），再回退 bases。
+
+    Windows 专属变量（LOCALAPPDATA 等）在 Linux 上不存在时，回落到
+    POSIX 等价物，让 ${LOCALAPPDATA} 这类占位在两类机器上都能展开。
+    """
     val = os.environ.get(key)
     if val:
         return val
     for k, v in os.environ.items():
         if k.lower() == key.lower() and v:
             return v
+    posix_eq = {
+        "localappdata": os.path.expanduser("~/.local/share"),
+        "appdata": os.path.expanduser("~/.config"),
+        "userprofile": os.path.expanduser("~"),
+        "systemroot": "/",
+    }
+    low = key.lower()
+    if low in posix_eq:
+        return posix_eq[low]
     return bases.get(key)
 
 
@@ -54,9 +75,8 @@ def _resolve_one(value, bases):
     if not is_pure_path:
         return out
     out = os.path.normpath(out)
-    p = Path(out)
-    if not p.is_absolute():
-        out = str((BASE / p).resolve())
+    if not _is_abs(out):   # 跨平台判定，Windows 盘符在 Linux 上也算绝对
+        out = str((BASE / Path(out)).resolve())
     return out
 
 
@@ -80,12 +100,13 @@ def _resolve_bases(raw_bases):
         if not changed:
             break
     # 相对路径相对仓库根补绝对：bases 的语义是「目录位置」，
-    # 相对写法（../StudyLab）在加载时就该变成可用的绝对路径
+    # 相对写法（../StudyLab）在加载时就该变成可用的绝对路径。
+    # 用 _is_abs 而非 is_absolute()：D:\... 在 Linux 上也要视为绝对，
+    # 否则会被错误拼上 BASE。
     for k, v in list(bases.items()):
         if isinstance(v, str) and v and not v.startswith("${"):
-            p = Path(v)
-            if not p.is_absolute():
-                bases[k] = str((BASE / p).resolve())
+            if not _is_abs(v):
+                bases[k] = str((BASE / Path(v)).resolve())
     return bases
 
 

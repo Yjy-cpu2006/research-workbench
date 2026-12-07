@@ -63,6 +63,10 @@ TOP_LIMIT = 3
 # 按关键词多样性截断（每词至多 EVAL_PER_KW 篇），覆盖全部课题方向
 EVAL_PER_KW = 2
 EVAL_MAX = 24
+# 评估全局预算：litlib._post 单篇 HTTP 超时 600s，若 Ollama 换驻模型时
+# 某篇卡满，24 篇可拖到 40min+。分片评估，超预算即停，日报注明已评 X/Y。
+EVAL_BUDGET_S = 1500   # 25min
+EVAL_CHUNK = 6         # 每段 6 篇，段间检查已用时间
 
 # StudyLab 工具模块（paper_eval / paper_fetch）所在目录：
 # paper_fetch 依赖 defusedxml，系统 Python 与 StudyLab venv 都已安装
@@ -97,7 +101,6 @@ def health_check() -> dict:
             if line.strip().startswith("结果:"):
                 summary = line.strip()
                 break
-        ok = "/43 可用" in summary or ("可用" in summary)
         total = ok_count = None
         if summary:
             # 形如 "结果: 43/43 可用"，抓出两个数
@@ -108,8 +111,17 @@ def health_check() -> dict:
                 part = digits[1].split()
                 if part and part[0].isdigit():
                     total = int(part[0])
-        healthy = (total is None) or (ok_count == total)
-        status = "healthy" if healthy else "degraded"
+        # 以前 total is None 一律判 healthy——体检输出格式若变了（workbench 升级、
+        # 报错文案改动），"未解析到汇总行"会静默冒充健康。现在：解析不到就
+        # degraded，让人一眼看到体检坏了，而不是看板绿得不明不白。
+        if not summary:
+            log("  ⚠ 未解析到汇总行，判 degraded（体检输出格式可能已变）")
+            status = "degraded"
+        elif total is None or ok_count is None:
+            log(f"  ⚠ 汇总行解析失败: {summary[:60]}，判 degraded")
+            status = "degraded"
+        else:
+            status = "healthy" if ok_count == total else "degraded"
         log(f"  {summary or '未解析到汇总行'} → {status}")
         return {"status": status, "summary": summary, "ok": ok_count, "total": total}
     except Exception as e:
@@ -219,6 +231,30 @@ def _parse_papers_from_file(path: Path, query: str = "") -> list[dict]:
     return papers
 
 
+def _append_rerun_hint(failed_kws: list[str]) -> None:
+    """检索有批次失败且评估无精选时，在已落盘日报末尾追加补跑提示。
+
+    _write_report 在评估前段已落盘（各退出路径都会写），失败关键词此时
+    才知道——直接 append 到日报尾部，不用把报告逻辑再拆一遍。
+    """
+    if not failed_kws:
+        return
+    try:
+        today = datetime.datetime.now().strftime("%Y-%m-%d")
+        report_path = REPORT_DIR / f"daily_watch_{today}.md"
+        if not report_path.is_file():
+            return
+        rerun = "lit search " + " ".join(failed_kws[:6])
+        hint = (f"\n---\n**检索补跑**：以下关键词的批次失败，候选缺失，"
+                f"择机手动补跑：\n\n```\n{rerun}"
+                f"{'…' if len(failed_kws) > 6 else ''}\n```\n")
+        with report_path.open("a", encoding="utf-8") as f:
+            f.write(hint)
+        log(f"  日报已追加补跑提示 → {report_path}")
+    except Exception as e:
+        log(f"  ⚠ 日报追加补跑提示失败: {e}")
+
+
 def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
     """逐篇评估 → 精选 → 写日报。这是「思考型」环节。
 
@@ -260,14 +296,41 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
                       note="评估未进行：Ollama 离线，候选已落 inbox，可手动 lit ingest。")
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
-    log(f"  ▸ 逐篇评估 {len(candidates)} 篇（gemma3:4b，约 {len(candidates) * 25}s）")
+    # _ensure_ollama 用 5s 窗口探测 + 最多 60s 拉起；litlib.ollama_alive 只试 3s。
+    # Ollama 冷启动换驻模型的间隙，本侧探到在线、litlib 侧可能恰不可达——
+    # 这时逐篇评估会被 litlib._post 的 600s HTTP 超时慢慢烤。再探一次，
+    # 不可达就降级，不拿整轮评估时间赌换驻窗口。
+    probe = getattr(getattr(paper_eval, "L", None), "ollama_alive", None)
+    if probe is not None and not probe():
+        log("  ⚠ Ollama 在线但 litlib 探测失败（可能正在换驻模型），评估跳过")
+        _write_report([], len(candidates), 0, 0, 0, _empty,
+                      note="评估未进行：Ollama 正在换驻模型，候选已落 inbox，可稍后手动 lit ingest。")
+        return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
+
+    log(f"  ▸ 逐篇评估 {len(candidates)} 篇（gemma3:4b，约 {len(candidates) * 25}s，预算 {EVAL_BUDGET_S}s）")
+    judged: list[dict] = []
+    eval_truncated = False
+    t_eval = time.time()
     try:
-        judged = paper_eval.eval_batch(candidates, log_fn=lambda m: log(m, quiet=True))
+        # 分片评估：每段 EVAL_CHUNK 篇，段间检查全局预算。
+        # 不侵入 paper_eval——超预算在此侧截断，已评部分照常进精选与日报。
+        for i in range(0, len(candidates), EVAL_CHUNK):
+            chunk = candidates[i:i + EVAL_CHUNK]
+            judged += paper_eval.eval_batch(chunk,
+                                            log_fn=lambda m: log(m, quiet=True))
+            if time.time() - t_eval > EVAL_BUDGET_S and i + EVAL_CHUNK < len(candidates):
+                eval_truncated = True
+                log(f"  ⚠ 评估超预算（{int(time.time() - t_eval)}s > {EVAL_BUDGET_S}s），"
+                    f"截断：已评 {len(judged)}/{len(candidates)} 篇")
+                break
     except Exception as e:
         # 评估是核心环节，失败不应让日报丢失：记为空结果继续，
         # keeps/top 全为 0，日报会标注「候选全部为 skip 或评估失败」。
         log(f"  ✗ 评估失败: {str(e)[:120]}")
         judged = []
+    if eval_truncated:
+        log(f"  评估完成（截断）：keep×{sum(1 for p in judged if p.get('judgment', {}).get('verdict') == 'keep')}"
+            f" / 已评 {len(judged)}/{len(candidates)}")
 
     keeps_n = sum(1 for p in judged
                   if p.get("judgment", {}).get("verdict") == "keep")
@@ -381,8 +444,12 @@ def _start_zotero() -> bool:
 # _ZOTERO_MCP_CALL 与 ZOTERO_EXE 在文件头部随 bases 一起定义
 
 
-def _mcp_call(name: str, args: dict, retries: int = 1) -> dict:
-    """经 mcp_call.py 调 Zotero MCP。偶发慢（urllib 60s 超时）自动退避重试。"""
+def _mcp_call(name: str, args: dict, retries: int = 2) -> dict:
+    """经 mcp_call.py 调 Zotero MCP。偶发慢（urllib 60s 超时）自动退避重试。
+
+    退避与 paper_fetch._get 的 8/16/24s 同构——线性增长而非固定 20s，
+    给 MCP 服务端更多恢复时间。retries 默认 2（共 3 次尝试）。
+    """
     last: Exception | None = None
     for attempt in range(retries + 1):
         proc = subprocess.run(
@@ -390,20 +457,21 @@ def _mcp_call(name: str, args: dict, retries: int = 1) -> dict:
             capture_output=True, text=True, timeout=300, encoding="utf-8",
         )
         if proc.returncode != 0:
-            last = RuntimeError((proc.stderr or proc.stdout).strip()[:200])
+            # mcp_call.py 零异常处理：HTTPError/连接拒绝全以 traceback 进 stderr。
+            # 截断 200 字会丢掉真正原因（日志里常见截断的 traceback），放宽到 300。
+            last = RuntimeError((proc.stderr or proc.stdout).strip()[:300])
             if attempt < retries:
-                time.sleep(20)
+                time.sleep(20 * (attempt + 1))   # 20s → 40s → 60s
                 continue
             raise last
         try:
             return json.loads(proc.stdout)
         except ValueError as e:
-            # mcp_call.py 偶尔把非 JSON 错误信息打到 stdout（如部分异常堆栈），
-            # 不兜底会让 json.loads 抛 ValueError 冒泡，整条入库链路中断。
-            # 视为一次失败，退避重试；重试耗尽再抛。
+            # mcp_call.py 的 SSE 拼接缺陷：无 data 行 / 多事件粘连 / 200 HTML
+            # 都会让 stdout 不是单个合法 JSON。视为一次失败，退避重试；耗尽再抛。
             last = RuntimeError("MCP 返回非 JSON: " + str(e)[:120])
             if attempt < retries:
-                time.sleep(20)
+                time.sleep(20 * (attempt + 1))
                 continue
             raise last
     raise last  # unreachable
@@ -471,14 +539,26 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
     existing: set[str] = set()
     try:
         r0 = _mcp_call("get_collection_items", {"collectionKey": collection_key, "limit": 500})
-        items = json.loads(r0.get("result", {}).get("content", [{}])[0].get("text", "[]"))
+        # result.content[0].text 结构不保证：MCP 异常时 content 可能缺/text 非字符串。
+        # 先校验结构再 json.loads，避免 ValueError 被外层吞成"退化为 skipExisting"
+        # 却不知是网络故障还是结构变化。
+        content0 = (r0.get("result", {}) or {}).get("content") or [{}]
+        text0 = content0[0].get("text", "[]") if content0 else "[]"
+        if isinstance(text0, str):
+            items = json.loads(text0)
+        else:
+            log(f"  ⚠ 去重响应结构异常（text 非 str: {type(text0).__name__}），退化为 skipExisting")
+            items = []
         if isinstance(items, list):
             for it in items:
+                if not isinstance(it, dict):
+                    continue
                 for k in ("DOI", "PMID", "PMCID"):
                     v = (it.get(k) or "").strip().upper()
                     if v:
                         existing.add(v)
-    except Exception:
+    except Exception as e:
+        log(f"  ⚠ 去重拉取失败，退化为 skipExisting: {str(e)[:80]}")
         existing = set()   # 去重失败不阻塞，退化为 skipExisting
 
     # 按日期子分类归档：「文献雷达 > YYYY-MM-DD」，查/建子分类（parentCollection 参数）
@@ -488,6 +568,10 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
     log(f"  ▸ Zotero 入库 {len(top)} 篇 → "
         f"{'文献雷达 > ' + today_str if target_key else '文献雷达'}"
         f"（分类内已有 {len(existing)} 个标识）")
+    # 笔记写入限流：MCP 半死状态下 write_note 每篇白等 2×300s（重试上限），
+    # 连续失败 3 次就停笔记环节——入库照常，不再为每篇笔记耗掉十分钟。
+    note_fails = 0
+    NOTE_FAIL_LIMIT = 3
     for idx, p in enumerate(top):
         ident = _source_to_identifier(p.get("source", ""))
         if not ident:
@@ -518,9 +602,14 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
                 # 「思路」作为子笔记挂到论文条目下（只给重点 Top N 写，控制笔记量）
                 # 已在库中的（exists/duplicate）说明之前写过笔记，不重复写
                 if status == "imported" and (note_only_top is None or idx < note_only_top):
+                    if note_fails >= NOTE_FAIL_LIMIT:
+                        log(f"    ⊘ 笔记环节已限流（连续 {note_fails} 次失败），跳过剩余笔记")
+                        continue
                     item_key = (results[0].get("item") or {}).get("itemKey") if results else None
                     if _write_thought_note(item_key, p):
                         result["notes"] += 1
+                    else:
+                        note_fails += 1
             else:
                 result["failed"] += 1
                 log(f"    ✗ {ident} → {status}")
@@ -625,6 +714,7 @@ def run_firebridge(keywords: list[str], size: int,
 
     ok_batches = 0
     all_candidates: list[dict] = []
+    failed_keywords: list[str] = []   # 失败批次的关键词，供日报提示补跑
     for i in range(0, len(keywords), BATCH):
         batch = keywords[i:i + BATCH]
         log(f"  ▸ 批次 {i // BATCH + 1}：{len(batch)} 个关键词")
@@ -648,17 +738,21 @@ def run_firebridge(keywords: list[str], size: int,
                             all_candidates += _parse_papers_from_file(p, query=slug)
                 log(f"    本批候选累计 {len(all_candidates)} 篇")
             else:
+                failed_keywords += batch   # 本批全挂，关键词留待补跑
                 log(f"  ✗ 批次失败 rc={proc.returncode}: {proc.stderr.strip()[:200]}")
         except subprocess.TimeoutExpired:
-            log("  ✗ 批次超时（10 分钟），继续下一批")
+            failed_keywords += batch
+            log(f"  ✗ 批次超时（10 分钟），关键词留待补跑: {' '.join(batch)}")
         except Exception as e:
+            failed_keywords += batch
             log(f"  ✗ 批次异常: {e}")
 
     return {"status": "ok" if ok_batches else "error",
             "candidates": len(all_candidates),
             "_candidates": all_candidates,
             "batches_ok": ok_batches,
-            "batches_total": (len(keywords) + BATCH - 1) // BATCH}
+            "batches_total": (len(keywords) + BATCH - 1) // BATCH,
+            "failed_keywords": failed_keywords}
 
 
 def _ingest() -> bool:
@@ -684,17 +778,48 @@ def _ingest() -> bool:
                 if line.startswith("完成："):
                     log(f"    {line.strip()}")
             return True
-        log(f"  ✗ ingest 失败: {proc.stdout.strip()[:200]} {proc.stderr.strip()[:200]}")
+        # rc≠0 与超时分开通报：超时是"没跑完"，rc≠0 是"跑挂了"，排障方向不同
+        log(f"  ✗ ingest 失败 rc={proc.returncode}: "
+            f"stdout={proc.stdout.strip()[:200]} stderr={proc.stderr.strip()[:200]}")
+    except subprocess.TimeoutExpired:
+        log("  ✗ ingest 超时（15min 未完成）——inbox 文件保留，可手动 lit ingest 续跑")
     except Exception as e:
         log(f"  ✗ ingest 异常: {e}")
     return False
 
 
 def save_state(state: dict) -> None:
-    """把最近一次状态写到工作台 tasks_state/，供看板/页面读。"""
+    """把最近一次状态写到工作台 tasks_state/，供看板/页面读。
+
+    原子写：先落 .tmp 再 os.replace——看板（workbench dashboard）每分钟轮询，
+    直接 write_text 会让它读到写一半的 JSON。参照 workbench.py save_pipeline_state。
+    """
+    import os as _os
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    (STATE_DIR / "daily_watch_state.json").write_text(
-        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    final = STATE_DIR / "daily_watch_state.json"
+    tmp = STATE_DIR / "daily_watch_state.json.tmp"
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2),
+                   encoding="utf-8")
+    _os.replace(tmp, final)
+
+
+def prune_old_logs() -> None:
+    """清理 30 天前的 daily_watch_*.log。
+
+    计划任务每天一份日志，不清理一年积 365 个小文件。只删本前缀，
+    不动 LOG_DIR 下其它任何文件。
+    """
+    import os as _os
+    try:
+        cutoff = time.time() - 30 * 86400
+        for f in LOG_DIR.glob("daily_watch_*.log"):
+            try:
+                if f.is_file() and f.stat().st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                pass    # 单个文件删不掉不阻塞主流程
+    except Exception as e:
+        log(f"  ⚠ 日志清理异常: {e}")
 
 
 def main() -> None:
@@ -704,6 +829,7 @@ def main() -> None:
 
     log("=" * 50)
     log(f"WorkBuddy 定时任务 daily_watch 启动（dry_run={args.dry_run}）")
+    prune_old_logs()
 
     state: dict = {
         "task": "daily_watch",
@@ -748,8 +874,19 @@ def main() -> None:
     e = state.get("eval", {})
     top_n = len(e.get("top", []))
     keeps = e.get("keeps", 0)
+    failed_kws = state.get("search", {}).get("failed_keywords", []) or []
     state["summary"] = (f"health={h}, search={s}, "
                         f"eval={e.get('status', '?')}(keep×{keeps}, top{top_n})")
+    if failed_kws:
+        # 检索有批次挂掉时，把补跑命令直接写进汇总与日报——否则失败关键词
+        # 只存在 state.json 里，人看汇总行根本不知道今天少了哪些课题。
+        rerun = "lit search " + " ".join(failed_kws[:6])
+        state["summary"] += f"｜补跑: {rerun}{'…' if len(failed_kws) > 6 else ''}"
+        log(f"  ⚠ 检索失败关键词 {len(failed_kws)} 个：{' '.join(failed_kws[:8])}"
+            f"{'…' if len(failed_kws) > 8 else ''}")
+        # 评估结果若为空，日报补一句补跑提示
+        if not e.get("top"):
+            _append_rerun_hint(failed_kws)
     save_state(state)
     log(f"汇总：{state['summary']}")
     log("done")

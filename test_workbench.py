@@ -188,11 +188,21 @@ class TestPipelineStateIO(unittest.TestCase):
         os.close(fd)
         self._old_state = workbench.STATE_PATH
         workbench.STATE_PATH = self.tmp
+        # 清理可能残留的 .state-*.tmp（本机防护软件偶尔拖住句柄，
+        # tearDown 的 os.remove 失败时下个 setUp 会撞到）
+        d = os.path.dirname(self.tmp)
+        for stale in [x for x in os.listdir(d) if x.startswith(".state-")]:
+            try:
+                os.remove(os.path.join(d, stale))
+            except OSError:
+                pass
 
     def tearDown(self):
         workbench.STATE_PATH = self._old_state
-        if os.path.exists(self.tmp):
+        try:
             os.remove(self.tmp)
+        except OSError:
+            pass   # 偶发被防护软件拖住，下个 setUp 会清理
 
     def test_roundtrip(self):
         saved = workbench.save_pipeline_state(
@@ -241,29 +251,39 @@ class TestLoopbackOnly(unittest.TestCase):
     主进程拒绝非环回绑定，把前提在启动时钉死。
     """
 
-    def _run_main_with_host(self, host):
-        cfg = {"meta": {"host": host, "port": 8787 - 1000}, "tools": []}
+    def _run_main(self, host):
+        """跑 main() 并捕获首个 SystemExit 与 stdout；Server/serve_forever
+        与端口探测全部 mock，保证真正起服务、也不因端口巧合被占用。"""
+        cfg = {"meta": {"host": host, "port": 7787}, "tools": []}
         import io
         import contextlib
         buf = io.StringIO()
+        server = mock.MagicMock()
         with mock.patch.object(workbench, "load_config", return_value=cfg), \
-                mock.patch("sys.argv", ["workbench.py"]), \
+                mock.patch("sys.argv", ["workbench.py", "--no-browser"]), \
+                mock.patch.object(workbench, "port_in_use", return_value=False), \
+                mock.patch.object(workbench, "Server", return_value=server), \
                 contextlib.redirect_stdout(buf):
-            with self.assertRaises(SystemExit) as ctx:
+            try:
                 workbench.main()
-        return ctx.exception.code, buf.getvalue()
+            except SystemExit as e:
+                return e.code, buf.getvalue(), server
+        return None, buf.getvalue(), server
 
     def test_non_loopback_refused(self):
         for bad in ("0.0.0.0", "192.168.1.10", "10.0.0.5"):
-            code, out = self._run_main_with_host(bad)
+            code, out, server = self._run_main(bad)
             self.assertEqual(code, 3)
             self.assertIn("拒绝启动", out)
+            # 拒启发生在 Server 创建之前，不应尝试绑定
+            self.assertFalse(server.serve_forever.called)
 
     def test_loopback_allowed(self):
-        # 端口探测通过后进入正常启动路径（这里不真正起服务，端口占用即退出 2）
-        code, out = self._run_main_with_host("127.0.0.1")
-        # 端口未被占用 → 继续 → 尝试绑定。回环允许，不应看到「拒绝启动」
+        # 环回 host 越过拒启判断，进入正常启动路径（Server 被 mock）
+        code, out, server = self._run_main("127.0.0.1")
         self.assertNotIn("拒绝启动", out)
+        self.assertIsNone(code)   # 正常启动路径不 SystemExit
+        self.assertTrue(server.serve_forever.called)
 
 
 if __name__ == "__main__":
