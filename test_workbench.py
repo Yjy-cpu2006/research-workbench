@@ -188,11 +188,21 @@ class TestPipelineStateIO(unittest.TestCase):
         os.close(fd)
         self._old_state = workbench.STATE_PATH
         workbench.STATE_PATH = self.tmp
+        # 清理可能残留的 .state-*.tmp（本机防护软件偶尔拖住句柄，
+        # tearDown 的 os.remove 失败时下个 setUp 会撞到）
+        d = os.path.dirname(self.tmp)
+        for stale in [x for x in os.listdir(d) if x.startswith(".state-")]:
+            try:
+                os.remove(os.path.join(d, stale))
+            except OSError:
+                pass
 
     def tearDown(self):
         workbench.STATE_PATH = self._old_state
-        if os.path.exists(self.tmp):
+        try:
             os.remove(self.tmp)
+        except OSError:
+            pass   # 偶发被防护软件拖住，下个 setUp 会清理
 
     def test_roundtrip(self):
         saved = workbench.save_pipeline_state(
