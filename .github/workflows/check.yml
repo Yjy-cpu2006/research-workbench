@@ -1,0 +1,27 @@
+name: 单元测试与配置体检
+
+# 科研工作台 CI：
+# - 跑标准库单元测试（不依赖本机路径，跨平台可运行）；
+# - 校验 config.json 是合法 JSON（不探路径存在性，避免在 runner 上误报 MISS）。
+# 注意：--check 会逐项核对本地绝对路径，仅适合本机，不纳入 CI。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 运行单元测试
+        run: python -m unittest test_workbench -v
+
+      - name: 校验 config.json 合法性
+        run: python -c "import json; json.load(open('config.json', encoding='utf-8')); print('config.json 合法')"

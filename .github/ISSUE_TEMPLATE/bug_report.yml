@@ -1,0 +1,49 @@
+name: Bug 报告
+description: 报告科研工作台的异常行为
+labels: ["bug"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请描述问题，便于定位与复现。**只读登记、按需启动**的边界不变，
+        本模板用于跟踪平台自身的缺陷，不涉及具体科研数据。
+
+  - type: input
+    id: symptom
+    attributes:
+      label: 现象
+      description: 出现了什么异常？是否影响使用？
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 涉及模块
+      options:
+        - 启动与体检 (workbench.py --check)
+        - 今日概况 /api/dashboard
+        - 进度分桶 /api/pipeline
+        - 启动器 /api/launch
+        - 每日文献雷达 daily_watch.py
+        - 门户与前端 index.html
+        - 其它
+    validations:
+      required: true
+
+  - type: input
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 怎样操作会触发？（可选）
+    validations:
+      required: false
+
+  - type: input
+    id: workaround
+    attributes:
+      label: 临时处理
+      description: 有没有绕过办法？（可选）
+    validations:
+      required: false
