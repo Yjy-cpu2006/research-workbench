@@ -176,7 +176,13 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
     log(f"  ▸ 逐篇评估 {len(candidates)} 篇（gemma3:4b，约 {len(candidates) * 25}s）")
-    judged = paper_eval.eval_batch(candidates, log_fn=lambda m: log(m, quiet=True))
+    try:
+        judged = paper_eval.eval_batch(candidates, log_fn=lambda m: log(m, quiet=True))
+    except Exception as e:
+        # 评估是核心环节，失败不应让日报丢失：记为空结果继续，
+        # keeps/top 全为 0，日报会标注「候选全部为 skip 或评估失败」。
+        log(f"  ✗ 评估失败: {str(e)[:120]}")
+        judged = []
 
     keeps_n = sum(1 for p in judged
                   if p.get("judgment", {}).get("verdict") == "keep")
@@ -332,7 +338,17 @@ def _mcp_call(name: str, args: dict, retries: int = 1) -> dict:
                 time.sleep(20)
                 continue
             raise last
-        return json.loads(proc.stdout)
+        try:
+            return json.loads(proc.stdout)
+        except ValueError as e:
+            # mcp_call.py 偶尔把非 JSON 错误信息打到 stdout（如部分异常堆栈），
+            # 不兜底会让 json.loads 抛 ValueError 冒泡，整条入库链路中断。
+            # 视为一次失败，退避重试；重试耗尽再抛。
+            last = RuntimeError("MCP 返回非 JSON: " + str(e)[:120])
+            if attempt < retries:
+                time.sleep(20)
+                continue
+            raise last
     raise last  # unreachable
 
 
