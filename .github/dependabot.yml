@@ -1,0 +1,31 @@
+# Dependabot 配置
+# 本仓库是纯 Python 标准库项目，没有 requirements.txt/pyproject.toml，
+# 因此没有 pip 生态依赖可扫描。但 CI 用了第三方 GitHub Actions
+#（actions/checkout、actions/setup-python），这些是供应链依赖，
+# 由 github-actions 生态跟踪版本与安全更新。
+
+version: 2
+updates:
+  # GitHub Actions 版本与安全更新
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - github-actions
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # 未来若引入第三方 Python 依赖（如 defusedxml），
+  # 取消下面注释并添加 requirements.txt，Dependabot 会自动开始扫描。
+  # - package-ecosystem: pip
+  #   directory: /
+  #   schedule:
+  #     interval: weekly
+  #   open-pull-requests-limit: 5
+  #   labels:
+  #     - dependencies

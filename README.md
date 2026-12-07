@@ -5,6 +5,28 @@
 
 一个**本地、只读登记、按需启动**的科研入口。它把本机已有的科研软件与知识目录收拢到一个页面，不复制文件、不改写任何既有配置、不新增开机自启。
 
+## 〇、快速开始（克隆到新机器）
+
+```bash
+git clone https://github.com/Yjy-cpu2006/research-workbench.git
+cd research-workbench
+python workbench.py            # 启动服务并打开浏览器
+python workbench.py --check    # 或只做只读体检：哪些工具路径有效
+python -m unittest test_workbench test_daily_watch test_coverage test_paths
+```
+
+**配置你的机器**：`config.json` 里所有路径都是 `${var}` 占位，
+默认值在 `meta.bases`（相对仓库根的相对路径）。
+开箱布局是「仓库与各软件目录同盘同级」（`${study}` → `../StudyLab`）。
+布局不同时两种方式，不用改源码：
+
+1. 改 `config.json` 的 `meta.bases` 值（相对路径或绝对路径都行）；
+2. 或设同名环境变量覆盖（优先级更高），如 `set hermes=D:\tools\HermesSci`。
+
+**路径脱敏是这个仓库的约定**：`config.json` 不允许出现明文绝对路径，
+CI 有回归门拦截——要登记新工具请写 `${var}\...` 占位。
+详见 `SECURITY.md`。
+
 ## 一、怎么启动
 
 双击 `start-workbench.bat`，浏览器会自动打开 `http://127.0.0.1:8777/`。
