@@ -24,16 +24,35 @@ import sys
 import time
 from pathlib import Path
 
-WORKBENCH = Path(r"D:\科研工作台")
+import paths
+
+WORKBENCH = paths.BASE
 WORKBENCH_PY = WORKBENCH / "workbench.py"
-RADAR_JSON = Path(r"D:\05_Soft\HermesSci\radar\radar.json")
-LITERATURE = Path(r"D:\StudyLab\literature")
+STATE_DIR = WORKBENCH / "tasks_state"
+
+
+def _bases() -> dict:
+    """读 config.json 的 meta.bases 作为本机路径来源（单一事实来源）。
+
+    2026-12-07 路径脱敏：本机绝对路径全部进 config.json 的 meta.bases，
+    环境变量可覆盖；这里只取展开后的值，不再在本文件里写死路径。
+    """
+    import json as _json
+    with (WORKBENCH / "config.json").open("r", encoding="utf-8") as f:
+        cfg = _json.load(f)
+    return paths.resolve_config(cfg)["meta"]["bases"]
+
+
+B = _bases()
+LITERATURE = Path(B["study"]) / "literature"
 INBOX = LITERATURE / "inbox"
 REPORT_DIR = LITERATURE / "reports"
 LOG_DIR = LITERATURE / "logs"
-STATE_DIR = WORKBENCH / "tasks_state"
-VENV_PY = Path(r"D:\StudyLab\venv\Scripts\python.exe")
-WB_PY = Path(r"C:\Users\huawei\AppData\Local\Programs\Python\Python314\python.exe")
+RADAR_JSON = Path(B["hermes"]) / "radar" / "radar.json"
+VENV_PY = Path(B["study"]) / "venv" / "Scripts" / "python.exe"
+WB_PY = Path(B["python314"]) / "python.exe"
+ZOTERO_EXE = Path(B["zotero_sw"]) / "zotero.exe"
+_ZOTERO_MCP_CALL = Path(B["workbuddy"]) / "mcp_call.py"
 
 # 分批大小：未认证 firecrawl 串行调用，一批太多容易触发限流
 BATCH = 6
@@ -107,6 +126,67 @@ def load_keywords() -> list[str]:
     return kws
 
 
+def _write_report(top: list[dict], judged_n: int, keeps_n: int, skips_n: int,
+                  unsure_n: int, zotero: dict) -> None:
+    """写日报（思考型产物，每篇带判断依据与证据原文）。
+
+    独立出来让 _eval_and_report 的每一条退出路径都能落盘，而不用把
+    整段报告逻辑复制多份——日报是当天的唯一产出，必须落盘。
+    """
+    today = datetime.datetime.now().strftime("%Y-%m-%d")
+    report = [f"# 文献日报 · {today}", "",
+              f"候选 {judged_n} 篇（近 3 年，雷达关键词）｜"
+              f"keep={keeps_n} skip={skips_n} unsure={unsure_n}", "",
+              "评估模型 gemma3:4b（本地 CPU，逐篇判断）；"
+              "novelty 必须有摘要原文支撑，脑补一律标'摘要未涉及'。",
+              f"Zotero 同步：成功 {zotero['ok']} / 失败 {zotero['failed']} / "
+              f"跳过 {zotero['skipped']}（分类「文献雷达」）", ""]
+    for i, p in enumerate(top, 1):
+        j = p.get("judgment", {}) if isinstance(p, dict) else {}
+        report += [
+            f"## {i}. {p.get('title', '无标题') if isinstance(p, dict) else str(p)}",
+            f"- **来源**: {p.get('source', '无来源') if isinstance(p, dict) else ''} ｜ "
+            f"**日期**: {p.get('dates', '未标注') if isinstance(p, dict) else ''}",
+            f"- **判定**: {j.get('verdict', '?').upper()} ｜ "
+            f"**耗时**: {j.get('elapsed_s', '?')}s",
+            f"- **创新点**: {j.get('novelty', '—')}",
+            f"- **证据原文**: {j.get('evidence', '—')}",
+            f"- **短板**: {j.get('detractor', '—')}",
+            f"- **理由**: {j.get('why', '—')}",
+        ]
+        ft = p.get("fulltext") or {} if isinstance(p, dict) else {}
+        if isinstance(ft, dict) and ft.get("ok"):
+            report.append(f"- **全文**: `{ft['path']}`（{ft['chars']} 字符，"
+                          f"入库副本 inbox/{Path(ft['inbox_path']).name}）")
+        else:
+            report.append(f"- **全文**: 未获取（{ft.get('error', '未尝试') if isinstance(ft, dict) else '未尝试'}）")
+        report.append("")
+    if not top:
+        if judged_n == 0:
+            report.append("今日无候选——检索未捞到文献。")
+        else:
+            report.append("今日无 keep/unsure 精选——候选全部为 skip 或评估失败。")
+        report.append("")
+
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    report_path = REPORT_DIR / f"daily_watch_{today}.md"
+    report_path.write_text("\n".join(report), encoding="utf-8")
+    log(f"  日报 → {report_path}")
+
+
+def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
+    """逐篇评估 → 精选 → 写日报。这是「思考型」环节。
+
+    评估、全文获取、Zotero 入库各自兜底：任一环节崩了日报仍落盘——
+    日报是当天的唯一产出，不能因为下游挂了就整段消失。
+    """
+    if not candidates:
+        log("  候选池为空，跳过评估")
+        # 仍写一份空日报，让"今天没捞到东西"有记录可查，而不是静默无产出
+        _write_report([], 0, 0, 0, 0, {"ok": 0, "failed": 0, "skipped": 0, "notes": 0})
+        return {"status": "skipped", "candidates": 0, "top": []}
+
+
 def _parse_papers_from_file(path: Path, query: str = "") -> list[dict]:
     """从 firebridge 写的 inbox markdown 反解出结构化候选（供评估用）。
 
@@ -169,10 +249,14 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
         import paper_eval
     except Exception as e:
         log(f"  ✗ paper_eval 导入失败: {e}")
+        _write_report([], len(candidates), 0, 0, 0,
+                      {"ok": 0, "failed": 0, "skipped": 0, "notes": 0})
         return {"status": "error", "candidates": len(candidates), "top": []}
 
     if not _ensure_ollama():
         log("  ✗ Ollama 离线，评估跳过（候选已落 inbox，可手动 lit ingest）")
+        _write_report([], len(candidates), 0, 0, 0,
+                      {"ok": 0, "failed": 0, "skipped": 0, "notes": 0})
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
     log(f"  ▸ 逐篇评估 {len(candidates)} 篇（gemma3:4b，约 {len(candidates) * 25}s）")
@@ -191,7 +275,11 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
     unsure_n = len(judged) - keeps_n - skips_n
     log(f"  评估完成：keep={keeps_n} skip={skips_n} unsure={unsure_n}")
 
-    top = paper_eval.pick_top(judged, limit=top_limit)
+    try:
+        top = paper_eval.pick_top(judged, limit=top_limit)
+    except Exception as e:
+        log(f"  ✗ 精选失败: {str(e)[:120]}")
+        top = []
     log(f"  精选 Top{len(top)}")
 
     # 全文获取：Top3 逐篇抓 EBI 全文（PMC 直链被反爬，EBI REST 可达）
@@ -220,50 +308,20 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
     zotero_pool = [p for p in judged
                    if p.get("judgment", {}).get("verdict") == "keep"]
     log(f"  ▸ Zotero 归档 keep×{len(zotero_pool)}（Top{TOP_LIMIT} 重点+其余 keep）")
-    zotero = _zotero_add(zotero_pool, note_only_top=top_limit)
+    zotero = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0}
+    try:
+        zotero = _zotero_add(zotero_pool, note_only_top=top_limit)
+    except Exception as e:
+        log(f"  ✗ Zotero 入库失败: {str(e)[:120]}")
 
-    # 日报：思考型产物，每篇带判断依据与证据原文
-    today = datetime.datetime.now().strftime("%Y-%m-%d")
-    report = [f"# 文献日报 · {today}", "",
-              f"候选 {len(judged)} 篇（近 3 年，雷达关键词）｜"
-              f"keep={keeps_n} skip={skips_n} unsure={unsure_n}", "",
-              "评估模型 gemma3:4b（本地 CPU，逐篇判断）；"
-              "novelty 必须有摘要原文支撑，脑补一律标'摘要未涉及'。",
-              f"Zotero 同步：成功 {zotero['ok']} / 失败 {zotero['failed']} / "
-              f"跳过 {zotero['skipped']}（分类「文献雷达」）", ""]
-    for i, p in enumerate(top, 1):
-        j = p["judgment"]
-        report += [
-            f"## {i}. {p['title']}",
-            f"- **来源**: {p['source']} ｜ **日期**: {p.get('dates', '未标注')}",
-            f"- **判定**: {j['verdict'].upper()} ｜ **耗时**: {j.get('elapsed_s', '?')}s",
-            f"- **创新点**: {j.get('novelty', '—')}",
-            f"- **证据原文**: {j.get('evidence', '—')}",
-            f"- **短板**: {j.get('detractor', '—')}",
-            f"- **理由**: {j.get('why', '—')}",
-        ]
-        ft = p.get("fulltext") or {}
-        if ft.get("ok"):
-            report.append(f"- **全文**: `{ft['path']}`（{ft['chars']} 字符，"
-                          f"入库副本 inbox/{Path(ft['inbox_path']).name}）")
-        else:
-            report.append(f"- **全文**: 未获取（{ft.get('error', '未尝试')}）")
-        report.append("")
-    if not top:
-        report.append("今日无 keep/unsure 精选——候选全部为 skip 或评估失败。")
-        report.append("")
-
-    REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    report_path = REPORT_DIR / f"daily_watch_{today}.md"
-    report_path.write_text("\n".join(report), encoding="utf-8")
-    log(f"  日报 → {report_path}")
-
+    _write_report(top, len(judged), keeps_n, skips_n, unsure_n, zotero)
     return {"status": "ok", "candidates": len(judged),
             "keeps": keeps_n, "skips": skips_n, "unsure": unsure_n,
             "zotero": zotero,
-            "top": [{"title": p["title"], "source": p["source"],
-                     "verdict": p["judgment"]["verdict"],
-                     "novelty": p["judgment"].get("novelty", ""),
+            "top": [{"title": p.get("title", "无标题"),
+                     "source": p.get("source", "无来源"),
+                     "verdict": p.get("judgment", {}).get("verdict", "?"),
+                     "novelty": p.get("judgment", {}).get("novelty", ""),
                      "fulltext": (p.get("fulltext") or {}).get("path")}
                     for p in top],
             "report": str(report_path)}
@@ -306,12 +364,11 @@ def _zotero_running() -> bool:
 
 def _start_zotero() -> bool:
     """启动 Zotero 桌面端（不依赖 09:55 的 DailyPaper-Zotero-Start 任务）。"""
-    zotero = Path(r"D:\软件_科研工具\Zotero\zotero.exe")
-    if not zotero.is_file():
-        log(f"  ✗ 找不到 Zotero: {zotero}")
+    if not ZOTERO_EXE.is_file():
+        log(f"  ✗ 找不到 Zotero: {ZOTERO_EXE}")
         return False
     try:
-        subprocess.Popen([str(zotero)],
+        subprocess.Popen([str(ZOTERO_EXE)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except Exception as e:
@@ -319,9 +376,7 @@ def _start_zotero() -> bool:
         return False
 
 
-# WorkBuddy 自带的 Zotero MCP 调用脚本（subprocess 调用，本脚本不直接持有
-# localhost HTTP 请求逻辑，避免 Mimosa SSRF 拦截）
-_ZOTERO_MCP_CALL = Path(r"C:\Users\huawei\.workbuddy\skills\daily-paper-zotero\scripts\mcp_call.py")
+# _ZOTERO_MCP_CALL 与 ZOTERO_EXE 在文件头部随 bases 一起定义
 
 
 def _mcp_call(name: str, args: dict, retries: int = 1) -> dict:
