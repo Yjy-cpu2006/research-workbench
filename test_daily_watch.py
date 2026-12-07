@@ -471,7 +471,9 @@ class TestEvalBudget(unittest.TestCase):
                           "elapsed_s": 1}}
             for p in chunk]
         mock_eval.pick_top.return_value = []
-        mock_fetch = mock.Mock()
+
+        # 单调假时钟：第一次调用（t_eval 赋值）返回 0，之后每次段间检查返回 1600
+        clock = mock.Mock(side_effect=[0] + [1600] * 10)
         with mock.patch.dict(sys.modules,
                              {"paper_eval": mock_eval,
                               "paper_fetch": None}), \
@@ -481,8 +483,8 @@ class TestEvalBudget(unittest.TestCase):
                                       "skipped": 0, "notes": 0}), \
              mock.patch("daily_watch.log"), \
              mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report), \
-             mock.patch("daily_watch.time.time",
-                        side_effect=[0, 1600]):   # 评估开始 0s，段后 1600s > 1500
+             mock.patch("daily_watch.time") as t:
+            t.time = clock
             res = daily_watch._eval_and_report(cands, top_limit=3)
         # eval_batch 只被调一次（第一段 6 篇），第二段因超预算未调
         self.assertEqual(mock_eval.eval_batch.call_count, 1)
