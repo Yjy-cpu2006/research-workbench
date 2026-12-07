@@ -162,6 +162,8 @@ class TestLaunch(unittest.TestCase):
         self.assertIn("已在运行", r["message"])
 
     def test_debounce_second_launch_blocked(self):
+        if not hasattr(os, "startfile"):
+            self.skipTest("os.startfile 是 Windows 专属 API")
         tool = {"id": "x", "name": "X", "kind": "url",
                 "path": "https://e.com"}
         with mock.patch("workbench.os.startfile"), \
