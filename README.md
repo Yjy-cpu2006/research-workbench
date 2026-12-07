@@ -42,12 +42,15 @@ python workbench.py --no-browser
 - **规则可见**：页面内置 citekey / project 衔接规则、AI 可信度标记、日常 10 分钟 + 每周 30 分钟节奏，不另写一份容易过期的文档。
 - **StudyLab 文献三件套**（2026-12-06）：输入层新增三张卡片，全部零 API Key，与既有 wisper/DeepXiv/雷达并列为文献获取通道。来源为 GitHub 涨星榜项目的本机化改造（Firecrawl Local + last30days-skill + StudyLab 自建 RAG）：
   - `studylab-rag`（StudyLab 本地文献 RAG）：`D:\StudyLab\literature` 的全离线文献问答（bge-m3 嵌入 + gemma3:4b 生成），ingest 入库 → ask 带页码出处提问 → cross_check 跨文献冲突检测；`--deep` 切 InternLM3-8B。启动器 `rag_console.cmd` 打开一个命令行，按提示敲命令。
-  - `firebridge`（Firecrawl 文献联网检索）：复用 firecrawl-cli 未认证的 `research` 索引（4300 万篇 PubMed/bioRxiv/medRxiv/arXiv 摘要），语义检索 + 引用图扩展 + UniProt 蛋白注释；结果写进 StudyLab `inbox\`，`lit ingest` 后转入本地 RAG 提问。桥接脚本 `D:\StudyLab\literature\scripts\firebridge.py`，详见该目录 README。
-  - `last30days`（近期热点研究）：`C:\Users\huawei\.zcode\skills\last30days\`（ZCode 技能），近 30 天 Reddit/HN/GitHub/YouTube/Polymarket 动态。零 key 下 HN/GitHub/YouTube 可用（实测 HN 6 条/87 分/98 评论），Reddit 与网页全文搜索需会话或 `--web-backend keyless`；也可直接在 ZCode 对话里 `last30days <主题>` 调用。
+  - `firebridge`（Firecrawl 文献联网检索）：复用 firecrawl-cli 未认证能力（本机可达 api.firecrawl.dev），含 `research` 索引（4300 万篇 PubMed/bioRxiv/medRxiv/arXiv 摘要语义检索 + 引用图扩展 + UniProt 蛋白注释）与 `search` 网页搜索（替代本机被墙的 DDG/Brave/Startpage）；结果写进 StudyLab `inbox\`，`lit ingest` 后转入本地 RAG 提问。桥接脚本 `D:\StudyLab\literature\scripts\firebridge.py`，`web` 子命令为网页搜索入口。
+  - `last30days`（近期热点研究）：`C:\Users\huawei\.zcode\skills\last30days\`（ZCode 技能），近 30 天 Reddit/HN/GitHub/YouTube/Polymarket 动态。零 key 下**实测 HN/GitHub/Polymarket 可用**（HN 6 条/87 分/98 评论）；**Reddit、网页全文搜索与 YouTube 在本机不可用，根因是网络层封锁**（DDG/Startpage/Brave/Reddit TCP 443 全部超时，非缺 key——系统代理 `127.0.0.1:26561` 已关闭且本机无代理软件）；网页搜索替代路径是 `firebridge.py web`。也可直接在 ZCode 对话里 `last30days <主题>` 调用。
   - 三者共享 StudyLab venv；`config.json` 备份为 `config.json.bak-20261206-studylab`（回落回 40 项）。
 - **服务只在本地**：绑定 `127.0.0.1:8777`，不对外开放，不联网，无第三方依赖。
 - **技能选型罗盘**（2026-12-04）：接入自微信文章《科研 Skill 怎么选？这 11 个超强开源项目，按科研全流程一次讲清》——**只取方法，不装项目**。把文章的六类流程映射到本机实测已有的技能/工具，每类给出「卡在哪一步 → 本机已有 → 一项可检查的交付物 → 判据」；附「新工具验收三问」（能指出具体问题 / 引用可追溯 / 输出便于修改）与跨宿主提醒。数据放在 `config.json` 的 `compass` 字段，`/api/tools` 下发，前端 `renderCompass()` 渲染；可被顶部搜索框过滤。**技能属于 WorkBuddy / ZCode 侧、无可执行路径，故不进 `tools` 登记表、不参与路径体检**，43/43 不受影响。
 - **配置一致性体检**（2026-12-04）：`--check` 现在除逐项路径外，额外报告重复 id 与非法 stage——这两类问题原本会静默吞掉功能（重复 id 被后者覆盖；非法 stage 让卡片不显示却不报错）。
+- **WorkBuddy 定时任务 daily_watch（思考型采集 + Zotero 归档）**（2026-12-07 升级）：Windows 任务计划程序 `WorkBuddy_daily_watch` 每日 12:00 唤起 `daily_watch.py`（不依赖 ZCode、不常驻会话、开机时错过不补跑）。六步流水线：① 只读体检工作台（`--check`，掉线只记录不修复）；② 读雷达 `radar.json` 的 12 关键词，分 2 批走 `firebridge.py search`（`--from` 近 3 年滚动窗 + `--sort date_desc` 下推 firecrawl 服务端，每词 4 条，共 48 候选）；③ **逐篇评估**：`paper_eval.py` 用 gemma3:4b（本地 CPU ~25s/篇）对候选池逐篇输出结构化判断（verdict keep/skip/unsure + novelty + evidence 原文照抄 + detractor），防幻觉：novelty 必须摘要原文支撑、脑补标"摘要未涉及"；按课题多样性截断到 24 篇；④ **Top3 全文获取**：`paper_fetch.py` 走 EBI EuropePMC REST（PMC 直链 PDF 被反爬，EBI 可达），JATS XML → 可读 Markdown 存 `papers/YYYY-MM-DD/`（用户读）+ `inbox/全文_*.md`（RAG 问答）；⑤ **所有 keep 归档 Zotero**：按 DOI/PMID 经模块级 `_mcp_call`（subprocess 调 WorkBuddy 的 mcp_call.py）调本机 Zotero MCP（127.0.0.1:23120）`add_by_identifier` 进「文献雷达 > 当日日期」子分类（`_ensure_day_collection` 查/建；**所有 keep 都入库**，不只 Top3——用户要求所有论文归 Zotero）；**入库前拉分类现有 DOI/PMID 比对去重**（skipExisting 在连续调用时不可靠，实测会产生重复条目），`skipExisting` 兜底，偶发超时自动重试 1 次（20s 退避）；**Zotero 未启动自动拉起**（`D:\软件_科研工具\Zotero\zotero.exe`，等 120s 冷启动+插件加载，不依赖 09:55 的 DailyPaper-Zotero-Start 任务），拉不起才降级跳过。⑥ **思路入 Zotero**：新入库的 Top3 由 `write_note` 把评估思路（判定/创新点/证据原文/短板/判断理由/全文路径）作为**子笔记**挂在论文条目下（Markdown 自动转 HTML，带 `评估思路`/`daily_watch` 标签）——论文+思路统一在 Zotero 一处；已在库的（exists）不重复写。Zotero 自身能抓部分 PDF 附件（实测 chimia.ch 5MB 全文下载成功）。
+
+**全文切块治理**：全文（`全文_` 前缀）75K 字符按默认 1000 字切块会出 88 块，单一全文占索引近半导致检索垄断（实测问"益生菌"最高分竟是 SGLT2 文件）。ingest.py 对全文用 **8000 字大块**（88→10 块），保留摘要与结论，牺牲细粒度换检索池健康；摘要级文件不受影响。最后写日报 `D:\StudyLab\literature\reports\daily_watch_YYYYMMDD.md`（判定/创新点/证据原文/短板/全文路径/Zotero 同步数）+ `lit ingest` 入库。候选上限 `EVAL_MAX=24`。关键词不写死——雷达改词自动跟上。状态落 `tasks_state/daily_watch_state.json`，`/api/dashboard` 下发「定时巡检」芯片；日志 `D:\StudyLab\literature\logs\daily_watch_YYYYMMDD.log`。手动验证：`python daily_watch.py --dry-run`（只体检）；`python daily_watch.py`（全流程约 10-15 分钟）。
 
 ## 三、文件说明
 
@@ -58,6 +61,10 @@ python workbench.py --no-browser
 | `workbench.py` | 本地服务 + 白名单启动器 + 只读体检器 + 今日概况只读聚合（`/api/dashboard`） |
 | `state.json` | 按课题分桶的 18 阶段进度（10 主线 + 论文 X 光 8 问；`{"current": 课题, "projects": {...}}`，旧格式自动迁移） |
 | `start-workbench.bat` | Windows 一键启动入口 |
+| `daily_watch.py` | **WorkBuddy 定时任务入口**（2026-12-07 思考型升级）：Windows 任务计划程序每日 12:00 唤起；五步=工作台只读体检（`--check`）→ 近 3 年检索（48 候选）→ `paper_eval.py` 逐篇评估（gemma3:4b）→ **Top3 全文获取**（`paper_fetch.py` 走 EBI EuropePMC）→ 日报 + 入库；状态落 `tasks_state/daily_watch_state.json`，`/api/dashboard` 与门户「定时巡检」芯片只读展示。`--dry-run` 只体检不检索 |
+| `D:\StudyLab\literature\scripts\paper_eval.py` | **逐篇评估器**：gemma3:4b 对候选池逐篇输出结构化 JSON（verdict/novelty/evidence 原文/detractor），防幻觉三原则，供 daily_watch 调用 |
+| `D:\StudyLab\literature\scripts\paper_fetch.py` | **全文获取器**：按 pmcid:/pmid:/doi: 解析 PMCID → EBI fullTextXML（JATS）→ 可读 Markdown。PMC 直链 PDF 被反爬（JS 跳转拦截页），EBI REST 直连可达（HTTP 200）；defusedxml 解析防 XXE；5xx/超时退避重试。输出 `papers/YYYY-MM-DD/<pmcid>_<标题>.md`（用户看）+ `inbox/全文_<pmcid>_<标题>.md`（入库问答） |
+| `文献雷达`（Zotero 分类，键 `6EJMDI2M`） | **每日论文+思路归档处**：daily_watch 的 Top3 按 DOI/PMID 自动入库（前置去重 + `skipExisting` 兜底），每篇条目下挂「评估思路」子笔记（write_note，含判定/创新点/证据原文/短板/理由/全文路径）。Zotero 未运行时任务自动拉起（不依赖 09:55 的启动任务） |
 | 桌面 `科研工作台.lnk` | 真实桌面在 `D:\OneDrive\Desktop`，指向上面 bat；不复制工作台文件 |
 | `.git/`（本地仓库） | 2026-12-06 起版本管理；替代散落的 `*.bak-*`，回滚用 `git diff` / `git checkout`。`.gitignore` 忽略 `__pycache__`、`*.bak-*`、`state.json` |
 

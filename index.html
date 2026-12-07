@@ -613,6 +613,15 @@
       bar.appendChild(cRadar);
       if (r.updated_at) bar.appendChild(chip('雷达最后运行', fmtClock(r.updated_at)));
     }
+    // 2026-12-06：WorkBuddy 定时任务状态（每日 12:00 由任务计划程序唤起 daily_watch.py）
+    var w = d.daily_watch;
+    if (w){
+      var cW = chip('定时巡检', w.summary || (w.health && w.health.status) || '—');
+      cW.title = '运行时间 ' + (w.run_at || '?') +
+        '；健康 ' + (w.health && w.health.summary ? w.health.summary : '?') +
+        '；检索 ' + (w.search ? w.search.status : '?');
+      bar.appendChild(cW);
+    }
     if (d.memory) bar.appendChild(chip('记忆库', (d.memory.records || 0) + ' 条记录'));
     if (d.skills) bar.appendChild(chip('技能索引', (d.skills.count == null ? '—' : d.skills.count) + ' 项'));
     if (d.disk){

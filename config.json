@@ -395,7 +395,7 @@
       "path": "D:\\StudyLab\\literature\\scripts\\firebridge_console.cmd",
       "interpreter": "C:\\Windows\\System32\\cmd.exe",
       "cwd": "D:\\StudyLab\\literature\\scripts",
-      "desc": "未认证即可用的 4300 万篇生物医学摘要语义检索（PubMed/bioRxiv/arXiv）；结果写进 StudyLab inbox，lit ingest 后可本地提问。零 API Key。"
+      "desc": "未认证可用（本机可达）：4300 万篇生物医学摘要语义检索 + 网页搜索（web）+ Bing 兜底（bing，本机直连）；结果写进 StudyLab inbox，lit ingest 后可本地提问。零 API Key。"
     },
     {
       "id": "last30days",
@@ -405,7 +405,7 @@
       "path": "D:\\StudyLab\\literature\\scripts\\last30days_console.cmd",
       "interpreter": "C:\\Windows\\System32\\cmd.exe",
       "cwd": "C:\\Users\\huawei\\.zcode\\skills\\last30days\\scripts",
-      "desc": "近 30 天热点研究：Reddit/HN/GitHub/YouTube/Polymarket。零 key 下 HN/GitHub/YouTube 可用；也可在 ZCode 里直接对话调用。"
+      "desc": "近 30 天热点研究：HN/GitHub/Polymarket 实测可用；Reddit/YouTube 已确认本机无法接入（网络封锁+无镜像），不再尝试，网页替代见 firebridge 卡片。"
     }
   ],
   "compass": {

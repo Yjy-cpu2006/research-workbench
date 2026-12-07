@@ -369,6 +369,14 @@ def dashboard(cfg):
         if stats:
             out["skills"] = stats
 
+    # 2026-12-06：WorkBuddy 定时任务（Windows 任务计划程序每日 12:00 唤起
+    # daily_watch.py）的最近一次状态，只读展示在看板上
+    watch_state = os.path.join(BASE, "tasks_state", "daily_watch_state.json")
+    if os.path.isfile(watch_state):
+        st = _read_json_quiet(watch_state) or {}
+        if st:
+            out["daily_watch"] = st
+
     try:
         usage = shutil.disk_usage(ops.get("disk") or "D:\\")
         out["disk"] = {"total": usage.total, "free": usage.free, "used": usage.used}

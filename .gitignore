@@ -2,3 +2,4 @@ __pycache__/
 *.bak-*
 .state-*.tmp
 state.json
+tasks_state/
