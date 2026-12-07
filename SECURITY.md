@@ -16,19 +16,15 @@ Dependabot 会自动开始版本与漏洞扫描。
 
 ## 分支保护
 
-GitHub 免费账号的**私有仓库**不支持 branch protection rules 与 rulesets
-（API 返回 403，需 Pro 或公开仓库）。当前替代措施：
+main 分支已启用保护（2026-12-07 仓库转为公开后生效）：
 
-- 所有改动经本地测试（110 项全绿）后推送，推送前跑
-  `python -m unittest test_workbench test_daily_watch test_coverage test_lit_scripts`。
-- 仓库转为公开后，可立即启用完整分支保护：
-  ```bash
-  gh api -X PUT repos/Yjy-cpu2006/research-workbench/branches/main/protection \
-    -F required_pull_request_reviews[dismiss_stale_reviews]=false \
-    -F enforce_admins=false \
-    -f restrictions= \
-    -f required_status_checks[strict]=false
-  ```
+- **Pull Request 评审**：至少 1 个评审，直推 main 被拒绝
+- **状态检查**：CI 任务 `test`（单元测试与配置体检）通过才能合并
+- **禁 force push / 禁删除分支**
+
+> 历史约束：GitHub 免费账号的**私有仓库**不支持 branch protection（API 403），
+> 仓库已于 2026-12-07 转为公开，分支保护随之生效。
+> 若转回私有，保护规则会失效——需 Pro 账号才能保留。
 
 ## 路径脱敏（2026-12-07）
 
