@@ -606,6 +606,15 @@ def main():
         sys.exit(check_mode(cfg))
     host = cfg["meta"].get("host", "127.0.0.1")
     port = int(cfg["meta"].get("port", 8777))
+    # 2026-12-07 安全加固：do_POST 的 Origin/Host 校验以「服务绑在环回地址」
+    # 为前提——一旦配成 0.0.0.0 / 局域网 IP，同网段任意页面都能伪造 Host 头
+    # 绕过校验驱动启动。设计上数据不出本机，这里把前提钉死：非环回直接拒启。
+    allowed_hosts = ("127.0.0.1", "localhost", "::1")
+    if host not in allowed_hosts:
+        print("拒绝启动：host=%s 不是环回地址。" % host)
+        print("工作台只监听本机（127.0.0.1 / localhost / ::1），不对外暴露。")
+        print("如需局域网访问，请改用反向代理并自行承担来源校验责任。")
+        sys.exit(3)
     if port_in_use(port):
         # 2026-12-06：先探测再绑定。Windows 下 SO_REUSEADDR 允许多个进程
         # 绑同一端口，不先判断就会开出两个实例互相抢请求。

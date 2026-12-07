@@ -15,6 +15,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import workbench
 
@@ -230,6 +231,39 @@ class TestPipelineStateIO(unittest.TestCase):
             workbench.save_pipeline_state({"s": True}, project=n)
         with self.assertRaises(ValueError):
             workbench.save_pipeline_state({"s": True}, project="overflow")
+
+
+class TestLoopbackOnly(unittest.TestCase):
+    """main() 的环回绑定约束：对外暴露会让来源校验前提失效。
+
+    Copilot 评审指出：do_POST 的 Origin/Host 校验依赖「服务绑在环回地址」，
+    一旦配成 0.0.0.0，同网段页面可伪造 Host 头驱动启动。
+    主进程拒绝非环回绑定，把前提在启动时钉死。
+    """
+
+    def _run_main_with_host(self, host):
+        cfg = {"meta": {"host": host, "port": 8787 - 1000}, "tools": []}
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with mock.patch.object(workbench, "load_config", return_value=cfg), \
+                mock.patch("sys.argv", ["workbench.py"]), \
+                contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                workbench.main()
+        return ctx.exception.code, buf.getvalue()
+
+    def test_non_loopback_refused(self):
+        for bad in ("0.0.0.0", "192.168.1.10", "10.0.0.5"):
+            code, out = self._run_main_with_host(bad)
+            self.assertEqual(code, 3)
+            self.assertIn("拒绝启动", out)
+
+    def test_loopback_allowed(self):
+        # 端口探测通过后进入正常启动路径（这里不真正起服务，端口占用即退出 2）
+        code, out = self._run_main_with_host("127.0.0.1")
+        # 端口未被占用 → 继续 → 尝试绑定。回环允许，不应看到「拒绝启动」
+        self.assertNotIn("拒绝启动", out)
 
 
 if __name__ == "__main__":
