@@ -1531,10 +1531,127 @@ def run_europepmc_chlorella(days: int, limit: int = EPMC_LIMIT) -> dict:
             "_candidates": candidates}
 
 
+def run_openalex_generic(keywords: list[str], size: int,
+                         from_date: str | None = None) -> dict:
+    """OpenAlex 主路：逐关键词检索近窗论文，转成与 firecrawl 候选同结构的 dict。
+
+    2026-12-22 方案 B：firecrawl 未认证接口间歇性 fetch failed（12-17 全批失败、
+    12-21 卡死被强杀），改以 OpenAlex 开放 API 为主路——实测 1-3s 稳定、零 Key。
+    候选结构与 _parse_papers_from_file / EPMC 补充完全一致，source 用 doi:/pmid:
+    前缀兼容 _source_key/_candidate_keys/_filter_incremental；_query 用真实关键词，
+    保证 _eval_and_report 的「每词 EVAL_PER_KW 篇」截断按课题多样性生效。
+    失败/超时降级为空候选，不阻塞主流程。返回 dict 含 _candidates 与 failed_keywords。
+    """
+    import urllib.request
+    import urllib.parse
+
+    if not keywords:
+        log("  无关键词，跳过 OpenAlex 检索")
+        return {"status": "skipped", "candidates": 0, "top": [],
+                "_candidates": [], "failed_keywords": []}
+
+    if from_date:
+        frm = from_date
+    else:
+        frm = (datetime.date.today()
+               - datetime.timedelta(days=365 * WINDOW_YEARS)).isoformat()
+    log(f"  ▸ OpenAlex 主路：{len(keywords)} 个关键词，每词 {size} 条，{frm} 至今")
+
+    all_candidates: list[dict] = []
+    failed_keywords: list[str] = []
+
+    def inv_to_abstract(inv: dict | None) -> str:
+        """OpenAlex 的 abstract_inverted_index 还原成正文；无摘要标注。"""
+        if not inv:
+            return "（无摘要）"
+        try:
+            positions: list[tuple[int, str]] = []
+            for word, poss in inv.items():
+                for p in poss:
+                    positions.append((p, word))
+            positions.sort()
+            return " ".join(w for _, w in positions) or "（无摘要）"
+        except Exception:
+            return "（无摘要）"
+
+    for kw in keywords:
+        params = {
+            "search": kw,
+            # 上界卡到今天：OpenAlex 有预印本提前标注未来 publication_date（实测 2027）
+            # 的脏数据，下推服务端过滤，避免日报出现未来日期。
+            "filter": (f"from_publication_date:{frm},"
+                       f"to_publication_date:{datetime.date.today().isoformat()}"),
+            "sort": "publication_date:desc",
+            "per-page": str(size),
+            "mailto": "workbuddy-dailywatch@example.com",  # OpenAlex 礼貌池标识
+        }
+        url = "https://api.openalex.org/works?" + urllib.parse.urlencode(params)
+        data = None
+        last_err = ""
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(url, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                break
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {str(e)[:100]}"
+                if attempt < 2:
+                    time.sleep(2)
+        if data is None:
+            failed_keywords.append(kw)
+            log(f"    ✗ OpenAlex「{kw[:24]}」失败（{last_err}）")
+            continue
+        hits = data.get("results", []) or []
+        for r in hits:
+            # DOI 形如 https://doi.org/10.1039/d6fb00237d —— 只去协议头，
+            # 绝不能 rsplit('/') 取尾段（会把 10.1039/ 截掉，导致与 Zotero 去重失败）
+            doi = _normalize_id((r.get("doi") or "").strip(), "doi:")
+            pmid_raw = (r.get("ids", {}).get("pmid") or "").strip()
+            pmid = _normalize_id(pmid_raw.rsplit("/", 1)[-1], "pmid:") if pmid_raw else ""
+            if doi:
+                source = f"doi:{doi}"
+            elif pmid:
+                source = f"pmid:{pmid}"
+            else:
+                # 无 DOI/PMID 的条目跳过（无法与 Zotero 去重、无法可靠入库）
+                continue
+            title = (r.get("title") or r.get("display_name") or "").strip().rstrip(".")
+            if not title:
+                continue
+            pubdate = (r.get("publication_date") or "").strip()
+            authors = ", ".join(
+                (a.get("author") or {}).get("display_name", "")
+                for a in (r.get("authorships") or [])[:6]
+            ).strip(", ")
+            all_candidates.append({
+                "title": title,
+                "source": source,
+                "authors": authors,
+                "dates": f"created {pubdate}; updated {pubdate}",
+                "abstract": inv_to_abstract(r.get("abstract_inverted_index")),
+                "_query": kw,
+                "_source": "OpenAlex",
+                "doi": doi,
+                "pmid": pmid,
+            })
+        log(f"    OpenAlex「{kw[:24]}」→ {len(hits)} 篇（累计 {len(all_candidates)}）")
+
+    log(f"  OpenAlex 主路完成：{len(all_candidates)} 篇候选，"
+        f"失败关键词 {len(failed_keywords)} 个")
+    return {"status": "ok" if all_candidates else "error",
+            "candidates": len(all_candidates),
+            "_candidates": all_candidates,
+            "failed_keywords": failed_keywords}
+
+
 def run_firebridge(keywords: list[str], size: int,
                    from_date: str | None = None,
                    sort: str = "date_desc") -> dict:
-    """分批调 firebridge search（近 3 年 + date_desc），返回结构化候选 + 原文入库。"""
+    """分批调 firebridge search（近 3 年 + date_desc），返回结构化候选 + 原文入库。
+
+    2026-12-22 起降级为补充路：主路 OpenAlex 失败或候选严重不足时才调用。
+    超时从 600s 收紧到 180s、失败退避从 30s 缩到 8s，避免单批卡 20 分钟。
+    """
     if not keywords:
         log("  无关键词，跳过检索")
         return {"status": "skipped", "candidates": 0, "top": []}
@@ -1554,27 +1671,28 @@ def run_firebridge(keywords: list[str], size: int,
         batch = keywords[i:i + BATCH]
         log(f"  ▸ 批次 {i // BATCH + 1}：{len(batch)} 个关键词")
         proc, last_err = None, ""
-        # 瞬时网络抖动（fetch failed）常见，失败 30s 后自动重试一次
-        for attempt in range(2):
+        # 瞬时网络抖动常见；2026-12-22 收紧预算：单批 180s、退避 8s，
+        # 避免主路已降级到此时还卡 20 分钟（旧值 600s×2 + 30s 是强杀主因）。
+        for attempt in range(3):
             try:
                 proc = subprocess.run(
                     [str(VENV_PY), "firebridge.py", "search", *batch,
                      "--limit", str(size), *extra],
                     cwd=str(LITERATURE / "scripts"),
-                    capture_output=True, text=True, timeout=600, encoding="utf-8",
+                    capture_output=True, text=True, timeout=180, encoding="utf-8",
                 )
                 if proc.returncode == 0:
                     break
                 last_err = f"rc={proc.returncode}: {proc.stderr.strip()[:200]}"
             except subprocess.TimeoutExpired:
-                last_err = "批次超时（10 分钟）"
+                last_err = "批次超时（3 分钟）"
                 proc = None
             except Exception as e:
                 last_err = str(e)[:200]
                 proc = None
-            if attempt == 0:
-                log(f"    ↻ 批次失败（{last_err[:80]}），30s 后重试一次")
-                time.sleep(30)
+            if attempt < 2:
+                log(f"    ↻ 批次失败（{last_err[:80]}），8s 后重试（{attempt + 1}/2）")
+                time.sleep(8)
         if proc is not None and proc.returncode == 0:
             ok_batches += 1
             # 反解本批写入的文件（save_markdown 幂等覆盖，文件名含首个关键词）
@@ -1733,11 +1851,51 @@ def main() -> None:
                              - datetime.timedelta(days=365 * WINDOW_YEARS)).strftime("%Y-%m-%d")
                 log(f"  时间窗: {from_date} 至今（近 {WINDOW_YEARS} 年），排序 date_desc")
 
-            searched = run_firebridge(keywords, size, from_date=from_date)
-            candidates = searched.pop("_candidates", [])
+            # 2026-12-22 方案 B：OpenAlex 为主路（稳定 1-3s、零 Key），
+            # firecrawl 降级为补充——只在 OpenAlex 失败或候选严重不足时补位。
+            oa = run_openalex_generic(keywords, size, from_date=from_date)
+            candidates = oa.pop("_candidates", [])
+            oa_failed = oa.get("failed_keywords", [])
+            log(f"  ▸ 主路 OpenAlex：{len(candidates)} 篇候选，失败词 {len(oa_failed)} 个")
+
+            # 补充触发条件：OpenAlex 整路失败，或候选数 < 关键词数（每词至少 1 篇）
+            need_fallback = (oa["status"] == "error"
+                             or len(candidates) < len(keywords))
+            if need_fallback:
+                log("  ▸ 启用 firecrawl 补充路（OpenAlex 失败/候选不足）")
+                fb = run_firebridge(keywords, size, from_date=from_date)
+                fb_candidates = fb.pop("_candidates", [])
+                # 主路与补充路候选间去重（按 DOI/PMID），避免重复评估
+                seen = {k for p in candidates if (k := _candidate_keys(p))}
+                added = 0
+                for p in fb_candidates:
+                    keys = _candidate_keys(p)
+                    if keys & seen:
+                        continue
+                    seen |= keys
+                    candidates.append(p)
+                    added += 1
+                log(f"    firecrawl 补充：命中 {len(fb_candidates)}，新增 {added} 篇（去重后）")
+                searched = dict(fb)
+                searched["candidates"] = len(candidates)  # 合并后真实池大小
+                # 两路都失败才算 error；任一路有候选即 ok（退出码不误报）
+                searched["status"] = ("error" if not candidates
+                                      else "ok")
+                searched["openalex"] = {
+                    "status": oa["status"], "candidates": oa["candidates"],
+                    "failed_keywords": oa_failed,
+                }
+                searched["failed_keywords"] = list(dict.fromkeys(
+                    oa_failed + searched.get("failed_keywords", [])))
+            else:
+                searched = dict(oa)
+                searched["firecrawl"] = {"status": "skipped",
+                                         "reason": "OpenAlex 主路候选充足"}
+            # candidates 已是「OpenAlex 主路 + firecrawl 补充（若触发）」的合并列表，
+            # searched 保留统计信息（_candidates 已 pop 掉），两者分工明确。
 
             # 增量模式：本地按 updated 日期 + Zotero 前置去重，从源头保证新文献。
-            # firecrawl 的 created 字段异常（未来日期）、--from 下推不可靠，故本地过滤。
+            # 各路 created 字段异常（未来日期）、--from 下推不可靠，故本地过滤。
             if args.recent_days > 0:
                 # Europe PMC 小球藻专项：开放 API、真实日期，补 firecrawl 召回不足。
                 # 只在显式 --europepmc 时追加；失败降级为空，不影响 firecrawl 主路。
