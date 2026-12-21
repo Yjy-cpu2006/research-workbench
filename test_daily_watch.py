@@ -1103,9 +1103,10 @@ class TestFailedKeywordsRerun(unittest.TestCase):
     """run_firebridge：批次失败的关键词回传，供日报补跑提示。"""
 
     def test_failed_keywords_returned(self):
-        # 两批：第一批两次都失败（含自动重试），第二批成功
+        # 两批：第一批三次都失败（2026-12-22 起重试 2→3 次），第二批成功
         # → failed_keywords 只含第一批。
         results = [mock.Mock(returncode=1, stdout="", stderr="rate limited"),
+                   mock.Mock(returncode=1, stdout="", stderr="rate limited"),
                    mock.Mock(returncode=1, stdout="", stderr="rate limited"),
                    mock.Mock(returncode=0, stdout="", stderr="")]
         with mock.patch("daily_watch.subprocess.run", side_effect=results), \
