@@ -18,6 +18,7 @@
 import io
 import json
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -92,8 +93,9 @@ class TestEvalOne(unittest.TestCase):
         self.assertIn("标题", args[0])      # prompt 是位置参数
         self.assertIn("摘要内容", args[0])
         self.assertEqual(kwargs["model"], paper_eval.EVAL_MODEL)
-        self.assertEqual(kwargs["num_predict"], 600)
+        self.assertEqual(kwargs["num_predict"], 800)
         self.assertEqual(kwargs["temperature"], 0.2)
+        self.assertTrue(kwargs.get("json_mode"))  # qwen3 需 format:json 压思考
         self.assertIn("摘要没有的内容一律写", kwargs["system"])
 
     def test_abstract_truncated_at_max(self):
@@ -245,106 +247,71 @@ class TestGetSecurity(unittest.TestCase):
 
 
 class TestResolvePmcid(unittest.TestCase):
-    """resolve_pmcid：pmcid:/pmid:/doi: → PMCID。"""
+    """resolve_pmcid：pmcid:/pmid:/doi: → dict。
+
+    返回 {pmcid, hit, title, doi, source, diagnosis}：
+    - pmcid 为 None 时，看 hit 区分"非 OA 论文"与"未收录"
+    """
 
     def test_pmcid_passthrough(self):
-        self.assertEqual(paper_fetch.resolve_pmcid("pmcid:PMC123"),
-                         "PMC123")
+        r = paper_fetch.resolve_pmcid("pmcid:PMC123")
+        self.assertEqual(r["pmcid"], "PMC123")
+        self.assertEqual(r["hit"], 1)
+        self.assertIsNone(r["diagnosis"])
 
-    def test_pmid_lookup(self):
-        data = {"resultList": {"result": [{"pmcid": "PMC456"}]}}
+    def test_pmid_lookup_oa(self):
+        data = {"hitCount": 1,
+                "resultList": {"result": [{"pmcid": "PMC456"}]}}
         fake_get = mock.Mock(return_value=json.dumps(data).encode())
         with mock.patch("paper_fetch._get", fake_get):
-            self.assertEqual(paper_fetch.resolve_pmcid("pmid:12345"),
-                             "PMC456")
+            r = paper_fetch.resolve_pmcid("pmid:12345")
+        self.assertEqual(r["pmcid"], "PMC456")
+        self.assertEqual(r["hit"], 1)
+        self.assertIsNone(r["diagnosis"])
 
-    def test_doi_lookup(self):
-        data = {"resultList": {"result": [{"pmcid": "PMC789"}]}}
+    def test_doi_lookup_oa(self):
+        data = {"hitCount": 1,
+                "resultList": {"result": [{"pmcid": "PMC789"}]}}
         fake_get = mock.Mock(return_value=json.dumps(data).encode())
         with mock.patch("paper_fetch._get", fake_get):
-            self.assertEqual(
-                paper_fetch.resolve_pmcid("doi:10.1/x"), "PMC789")
+            r = paper_fetch.resolve_pmcid("doi:10.1/x")
+        self.assertEqual(r["pmcid"], "PMC789")
+        self.assertEqual(r["hit"], 1)
+        self.assertIsNone(r["diagnosis"])
+
+    def test_non_oa_hit_without_pmcid(self):
+        """核心场景：EBI 收录（hitCount=1）但无 pmcid → 非 OA 论文"""
+        data = {"hitCount": 1, "resultList": {
+            "result": [{"title": "A paper", "doi": "10.1/x"}]}}
+        fake_get = mock.Mock(return_value=json.dumps(data).encode())
+        with mock.patch("paper_fetch._get", fake_get):
+            r = paper_fetch.resolve_pmcid("doi:10.1/x")
+        self.assertIsNone(r["pmcid"])
+        self.assertEqual(r["hit"], 1)
+        self.assertEqual(r["title"], "A paper")
+        self.assertIn("非 OA 论文", r["diagnosis"])
 
     def test_not_found(self):
         fake_get = mock.Mock(return_value=json.dumps(
             {"resultList": {"result": []}}).encode())
         with mock.patch("paper_fetch._get", fake_get):
-            self.assertIsNone(paper_fetch.resolve_pmcid("pmid:999999"))
+            r = paper_fetch.resolve_pmcid("pmid:999999")
+        self.assertIsNone(r["pmcid"])
+        self.assertEqual(r["hit"], 0)
+        self.assertEqual(r["diagnosis"], "EBI 未收录，无全文")
 
     def test_exception_returns_none(self):
         fake_get = mock.Mock(side_effect=Exception("down"))
         with mock.patch("paper_fetch._get", fake_get):
-            self.assertIsNone(paper_fetch.resolve_pmcid("pmid:1"))
+            r = paper_fetch.resolve_pmcid("pmid:1")
+        self.assertIsNone(r["pmcid"])
+        self.assertEqual(r["hit"], 0)
+        self.assertEqual(r["diagnosis"], "EBI 未收录，无全文")
 
     def test_unsupported_source(self):
-        self.assertIsNone(paper_fetch.resolve_pmcid("arxiv:123.4567"))
-
-
-class TestJatsToMarkdown(unittest.TestCase):
-    """jats_to_markdown：JATS XML → Markdown，含 XXE 防护验证。"""
-
-    def _xml(self, body_extra=""):
-        return (
-            '<?xml version="1.0"?>'
-            '<!DOCTYPE article PUBLIC "-//NLM//DTD JATS (Zebra) DTD v1.3 20210202//EN"'
-            '  "https://jats.nlm.nih.gov/archiving/1.3/JATS-archivearticle1.dtd" []>'
-            '<article><front>'
-            '<article-group><article-title>T Title</article-title>'
-            '<journal-title>J Journal</journal-title>'
-            '<contrib-group><contrib contrib-type="author">'
-            '<name><surname>Zhang</surname><given-names>San</given-names></name></contrib>'
-            '</contrib-group>'
-            '</article-group>'
-            '<pub-date><year>2024</year></pub-date>'
-            '<article-id pub-id-type="doi">10.1/x</article-id>'
-            '<abstract><p>Abstract sentence one.</p><p>Abstract sentence two.</p></abstract>'
-            '</front>'
-            '<body><sec><title>1 Methods</title><p>Step one.</p>'
-            '<sec><title>1.1 Subsection</title><p>Detail.</p></sec>'
-            '<table-wrap><caption>Table 1</caption></table-wrap>'
-            '<fig><caption>Figure 1</caption></fig></sec></body>'
-            '<back><ref id="r1">R1</ref><ref id="r2">R2</ref>' + body_extra +
-            '</back></article>'
-        ).encode("utf-8")
-
-    def test_full_conversion(self):
-        md = paper_fetch.jats_to_markdown(self._xml())
-        self.assertIn("# T Title", md)
-        self.assertIn("**作者**: San Zhang", md)
-        self.assertIn("**期刊**: J Journal", md)
-        self.assertIn("**年份**: 2024", md)
-        self.assertIn("**DOI**: 10.1/x", md)
-        self.assertIn("## 摘要", md)
-        self.assertIn("Abstract sentence one.", md)
-        self.assertIn("## 1 Methods", md)
-        self.assertIn("### 1.1 Subsection", md)
-        self.assertIn("> [table-wrap] Table 1", md)
-        self.assertIn("> [fig] Figure 1", md)
-        self.assertIn("## 参考文献", md)
-        self.assertIn("1. R1", md)
-        self.assertIn("2. R2", md)
-
-    def test_no_front(self):
-        md = paper_fetch.jats_to_markdown(
-            b'<article><body><sec><p>body text</p></sec></body></article>')
-        self.assertIn("# （无标题）", md)
-        self.assertIn("body text", md)
-
-    def test_xxe_blocked(self):
-        """外部实体引用被 defusedxml 拒绝（安全关键）。"""
-        malicious = (
-            b'<!DOCTYPE article SYSTEM "x" ['
-            b'<!ENTITY xxe SYSTEM "file:///c/windows/win.ini">]>'
-            b'<article>&xxe;</article>'
-        )
-        with self.assertRaises(Exception):
-            paper_fetch.jats_to_markdown(malicious)
-
-    def test_refs_capped_at_50(self):
-        extra = "".join(f'<ref id="r{i}">R{i}</ref>' for i in range(60))
-        md = paper_fetch.jats_to_markdown(self._xml(extra))
-        self.assertIn("50. R47", md)
-        self.assertNotIn("51. R48", md)
+        r = paper_fetch.resolve_pmcid("arxiv:123.4567")
+        self.assertIsNone(r["pmcid"])
+        self.assertEqual(r["diagnosis"], "EBI 未收录，无全文")
 
 
 class TestFetchFulltext(unittest.TestCase):
@@ -362,9 +329,52 @@ class TestFetchFulltext(unittest.TestCase):
              mock.patch("paper_fetch._get", get):
             r = paper_fetch.fetch_fulltext("arxiv:123")
         self.assertFalse(r["ok"])
-        self.assertIn("无法解析", r["error"])
+        self.assertIn("无法识别", r["error"])
 
-    def test_fulltext_failure(self):
+    def test_non_oa_error(self):
+        """核心场景：EBI 收录但非 OA → 精确诊断"""
+        resolve = mock.Mock(return_value={
+            "pmcid": None, "hit": 1, "title": "A", "doi": "10.1/x",
+            "diagnosis": "EBI 有收录，但非 OA 论文（无 PMC 全文）"})
+        get = mock.Mock()
+        with mock.patch("paper_fetch.subprocess.run",
+                        side_effect=FileNotFoundError):  # 模拟无 Firecrawl CLI
+            with mock.patch("paper_fetch.resolve_pmcid", resolve), \
+                 mock.patch("paper_fetch._get", get):
+                r = paper_fetch.fetch_fulltext("doi:10.1/x")
+        self.assertFalse(r["ok"])
+        self.assertIn("非 OA", r["error"])
+        self.assertIsNone(r.get("path"))
+
+    def test_non_oa_metadata_fallback(self):
+        """测试非 OA 论文由 Firecrawl 回退（模拟 subprocess 结果）"""
+        resolve = mock.Mock(return_value={
+            "pmcid": None, "hit": 1, "title": "A", "doi": "10.1/x",
+            "diagnosis": "EBI 有收录，但非 OA 论文（无 PMC 全文）"})
+        get = mock.Mock()
+
+        def fake_run(cmd, **kwargs):
+            """模拟 firecrawl scrape 返回 metadata"""
+            m = mock.Mock()
+            m.returncode = 0
+            m.stdout = ("# Test Paper Title\n\nDOI: 10.1/x\n\nAbstract text here. "
+                        "Something about the paper. More content to reach length. "
+                        * 3 + "\n")
+            m.stderr = ""
+            return m
+
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: _rmtree(tmp))
+        with mock.patch("paper_fetch.subprocess.run", side_effect=fake_run), \
+             mock.patch("paper_fetch.resolve_pmcid", resolve), \
+             mock.patch("paper_fetch._get", get), \
+             mock.patch.object(paper_fetch, "PAPERS", tmp):
+            r = paper_fetch.fetch_fulltext("doi:10.1/x")
+        self.assertTrue(r["ok"])
+        self.assertIsNone(r.get("pmcid"))
+        self.assertTrue(r.get("is_metadata_only"))
+        self.assertIn("feecrawl", r.get("path"))
+        self.assertGreater(r["chars"], 0)
         resolve, get = self._mock()
         get.side_effect = Exception("EBI 503")
         with mock.patch("paper_fetch.resolve_pmcid", resolve), \

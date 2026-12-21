@@ -13,6 +13,8 @@
       "disk": "."
     },
     "bases": {
+      "workbench": ".",
+      "literature_lib": "../OneDrive/Desktop/Workbuddy每日文献",
       "hermes": "../05_Soft/HermesSci",
       "obsidian": "../OneDrive/文档/Obsidian Vault",
       "study": "../StudyLab",

@@ -13,6 +13,7 @@
 运行：
     python -m unittest test_daily_watch -v
 """
+import datetime
 import json
 import os
 import subprocess
@@ -452,6 +453,437 @@ class TestEvalAndReport(unittest.TestCase):
             self.assertEqual(len(files), 1)
 
 
+    def test_focus_chlorella_prioritizes_top(self):
+        # 小球藻 keep 即使排在后面，启用焦点后也应进入 Top1。
+        judged = [
+            {"title": "Other bioprocess", "source": "doi:10.1/other",
+             "abstract": "fermentation",
+             "judgment": {"verdict": "keep", "novelty": "n",
+                          "evidence": "e", "detractor": "d", "why": "w"}},
+            {"title": "Chlorella vulgaris cultivation",
+             "source": "doi:10.1/chlorella", "abstract": "microalgae",
+             "judgment": {"verdict": "keep", "novelty": "n",
+                          "evidence": "e", "detractor": "d", "why": "w"}},
+        ]
+        mock_eval = mock.Mock()
+        mock_eval.eval_batch.return_value = judged
+        mock_eval.pick_top.side_effect = lambda papers, limit=3: [
+            p for p in papers
+            if p.get("judgment", {}).get("verdict") == "keep"][:limit]
+        mock_fetch = mock.Mock()
+        mock_fetch.fetch_fulltext.return_value = {"ok": False, "error": "skip"}
+        p = self._patched(mock_eval, mock_fetch)
+        with p[0], p[1], p[2], p[3], p[4]:
+            res = daily_watch._eval_and_report(
+                [{"title": x["title"], "source": x["source"],
+                  "abstract": x["abstract"]} for x in judged],
+                top_limit=1, focus_chlorella=True)
+        self.assertEqual(res["top"][0]["title"], "Chlorella vulgaris cultivation")
+
+    def test_focus_disabled_keeps_original_order(self):
+        papers = [
+            {"title": "Other", "abstract": "fermentation"},
+            {"title": "Chlorella", "abstract": "microalgae"},
+        ]
+        self.assertEqual(daily_watch._focus_first(papers, False), papers)
+        self.assertEqual(daily_watch._focus_first(papers, True)[0]["title"],
+                         "Chlorella")
+
+
+class TestReportHardening(unittest.TestCase):
+    """客观诊断后的加固：日期清洗、同日日报不覆盖、全文预算。"""
+
+    def setUp(self):
+        self.tmp_report = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: _rmtree(self.tmp_report))
+
+    def _patched(self, mock_eval, mock_fetch):
+        return [
+            mock.patch.dict(sys.modules,
+                            {"paper_eval": mock_eval,
+                             "paper_fetch": mock_fetch}),
+            mock.patch("daily_watch._ensure_ollama", return_value=True),
+            mock.patch("daily_watch._zotero_add",
+                       return_value={"ok": 0, "failed": 0,
+                                     "skipped": 0, "notes": 0}),
+            mock.patch("daily_watch.log"),
+            mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report),
+        ]
+
+    def test_clean_dates_drops_future_year(self):
+        now = datetime.date.today().year
+        dirty = f"created {now + 2}-01-01; updated {now}-11-30"
+        cleaned = daily_watch._clean_dates(dirty)
+        self.assertNotIn(str(now + 2), cleaned)
+        self.assertIn(str(now), cleaned)
+
+    def test_clean_dates_keeps_normal(self):
+        d = "created 2026-01-01; updated 2026-11-30"
+        self.assertEqual(daily_watch._clean_dates(d), d)
+
+    def test_clean_dates_all_dirty(self):
+        self.assertIn("异常", daily_watch._clean_dates("created 2029-01-01"))
+
+    def test_archive_previous_report(self):
+        rp = self.tmp_report / "daily_watch_2026-12-15.md"
+        rp.write_text("中午那版", encoding="utf-8")
+        # 固定 mtime 让归档名可预测
+        os.utime(rp, (1600000000, 1600000000))
+        daily_watch._archive_report_if_exists(rp)
+        self.assertFalse(rp.exists(), "旧版应被移走")
+        archives = list(self.tmp_report.glob("daily_watch_2026-12-15.*.md"))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(archives[0].read_text(encoding="utf-8"), "中午那版")
+
+    def test_archive_noop_when_absent(self):
+        rp = self.tmp_report / "none.md"
+        daily_watch._archive_report_if_exists(rp)  # 不应抛异常
+        self.assertFalse(rp.exists())
+
+    def test_write_report_clean_date_in_body(self):
+        with mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report), \
+             mock.patch("daily_watch.log"):
+            top = [{"title": "T", "source": "doi:10.1/x",
+                    "dates": f"created {datetime.date.today().year + 2}-01-01",
+                    "fulltext": {"ok": False}}]
+            daily_watch._write_report(top, 1, 1, 0, 0,
+                                      {"ok": 0, "failed": 0, "skipped": 0})
+        body = next(self.tmp_report.glob("daily_watch_*.md")).read_text(
+            encoding="utf-8")
+        self.assertNotIn(str(datetime.date.today().year + 2), body)
+
+    def test_fulltext_budget_skips_remaining(self):
+        # 全文获取超预算时，后续篇目标注跳过、不调用 fetch_fulltext
+        judged = []
+        for i in range(3):
+            judged.append({
+                "title": f"Paper {i}", "source": f"doi:10.1/{i}",
+                "abstract": "x",
+                "judgment": {"verdict": "keep", "novelty": "n",
+                             "evidence": "e", "detractor": "d", "why": "w"}})
+        mock_eval = mock.Mock()
+        mock_eval.eval_batch.return_value = judged
+        mock_eval.pick_top.side_effect = lambda papers, limit=3: papers[:limit]
+        mock_fetch = mock.Mock()
+        mock_fetch.fetch_fulltext.return_value = {
+            "ok": False, "error": "500"}
+        p = self._patched(mock_eval, mock_fetch)
+        # FULLTEXT_BUDGET_S 设为 -1 → 第 1 篇起就超预算，全部跳过
+        with p[0], p[1], p[2], p[3], p[4], \
+             mock.patch.object(daily_watch, "FULLTEXT_BUDGET_S", -1):
+            res = daily_watch._eval_and_report(
+                [{"title": x["title"], "source": x["source"],
+                  "abstract": x["abstract"]} for x in judged],
+                top_limit=3)
+        mock_fetch.fetch_fulltext.assert_not_called()
+        # 日报仍正常落盘，Top 保留
+        self.assertEqual(len(res["top"]), 3)
+
+
+class TestPreferEnglish(unittest.TestCase):
+    """英文优先：只影响 Top 排序，中文仍留在候选集合里。"""
+
+    def setUp(self):
+        self.tmp_report = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: _rmtree(self.tmp_report))
+
+    def _patched(self, mock_eval, mock_fetch):
+        return [
+            mock.patch.dict(sys.modules,
+                            {"paper_eval": mock_eval,
+                             "paper_fetch": mock_fetch}),
+            mock.patch("daily_watch._ensure_ollama", return_value=True),
+            mock.patch("daily_watch._zotero_add",
+                       return_value={"ok": 0, "failed": 0,
+                                     "skipped": 0, "notes": 0}),
+            mock.patch("daily_watch.log"),
+            mock.patch.object(daily_watch, "REPORT_DIR", self.tmp_report),
+        ]
+
+    def test_is_english_paper(self):
+        self.assertTrue(daily_watch._is_english_paper(
+            {"title": "Chlorella vulgaris lipid production"}))
+        self.assertFalse(daily_watch._is_english_paper(
+            {"title": "小球藻提高小麦抗性研究"}))
+        # 英文标题里夹个别汉字也判中文（保守，宁可把混合题录当中文）
+        self.assertFalse(daily_watch._is_english_paper(
+            {"title": "Study of 小球藻 growth"}))
+        self.assertTrue(daily_watch._is_english_paper({"title": ""}))
+
+    def test_prefer_english_puts_english_first(self):
+        papers = [
+            {"title": "中文小球藻研究"},
+            {"title": "English fermentation paper"},
+            {"title": "小球藻 cultivation study"},  # 中文（含汉字）
+            {"title": "Chlorella lipid production"},
+        ]
+        out = daily_watch._focus_first(papers, False, prefer_english=True)
+        # 英文两篇在前且保持原相对顺序
+        self.assertEqual([p["title"] for p in out[:2]],
+                         ["English fermentation paper",
+                          "Chlorella lipid production"])
+        # 中文两篇仍在集合里、排在后面（不被丢弃）
+        self.assertEqual([p["title"] for p in out[2:]],
+                         ["中文小球藻研究", "小球藻 cultivation study"])
+        self.assertEqual(len(out), len(papers))
+
+    def test_prefer_english_with_chlorella_stacking(self):
+        # 两个开关叠加：英文 > 小球藻。英文小球藻最前，中文小球藻在中文组里靠前。
+        papers = [
+            {"title": "中文发酵工艺研究"},
+            {"title": "中文小球藻研究"},
+            {"title": "English other paper"},
+            {"title": "Chlorella vulgaris English"},
+        ]
+        out = daily_watch._focus_first(
+            papers, enabled=True, prefer_english=True)
+        self.assertEqual([p["title"] for p in out], [
+            "Chlorella vulgaris English",   # 英文+小球藻
+            "English other paper",          # 英文+非小球藻
+            "中文小球藻研究",                # 中文+小球藻
+            "中文发酵工艺研究",              # 中文+非小球藻
+        ])
+
+    def test_both_disabled_keeps_order(self):
+        papers = [{"title": "中文"}, {"title": "English"},
+                  {"title": "Chlorella"}]
+        self.assertEqual(
+            daily_watch._focus_first(papers, False, prefer_english=False),
+            papers)
+
+    def test_eval_and_report_prefer_english_top(self):
+        # 端到端：中文 keep 排前面，但 prefer_english 后英文 keep 进 Top1。
+        judged = [
+            {"title": "中文小球藻抗性研究", "source": "doi:10.1/zh",
+             "abstract": "实验",
+             "judgment": {"verdict": "keep", "novelty": "n", "evidence": "e",
+                          "detractor": "d", "why": "w"}},
+            {"title": "Chlorella vulgaris lipid production",
+             "source": "doi:10.1/en", "abstract": "microalgae",
+             "judgment": {"verdict": "keep", "novelty": "n", "evidence": "e",
+                          "detractor": "d", "why": "w"}},
+        ]
+        mock_eval = mock.Mock()
+        mock_eval.eval_batch.return_value = judged
+        mock_eval.pick_top.side_effect = lambda papers, limit=3: [
+            p for p in papers
+            if p.get("judgment", {}).get("verdict") == "keep"][:limit]
+        mock_fetch = mock.Mock()
+        mock_fetch.fetch_fulltext.return_value = {"ok": False, "error": "skip"}
+        p = self._patched(mock_eval, mock_fetch)
+        with p[0], p[1], p[2], p[3], p[4]:
+            res = daily_watch._eval_and_report(
+                [{"title": x["title"], "source": x["source"],
+                  "abstract": x["abstract"]} for x in judged],
+                top_limit=1, focus_chlorella=False, prefer_english=True)
+        self.assertEqual(res["top"][0]["title"],
+                         "Chlorella vulgaris lipid production")
+
+
+class TestZoteroWriteFallback(unittest.TestCase):
+    """write_item 兜底：fields 字段构造、作者拆分、失败降级。"""
+
+    def test_fields_and_creators_built_correctly(self):
+        paper = {
+            "title": "小球藻对Cd的吸附",
+            "source": "doi:10.13287/j.1001-9332.202604.033",
+            "abstract": "研究小球藻对Cd的吸附机理。",
+            "dates": "created 2026-01-01; updated 2026-01-01",
+            "authors": "Zhang Y, Li X",
+            "journal": "应用生态学报",
+        }
+        calls = []
+        def fake_mcp(name, args, **kw):
+            calls.append((name, args))
+            return {"result": {"content": [{"text": json.dumps(
+                {"success": True, "data": {"itemKey": "ABC123"}})}]}}
+        with mock.patch.object(daily_watch, "_mcp_call", side_effect=fake_mcp):
+            key = daily_watch._zotero_write_fallback(paper, "COL1")
+        self.assertEqual(key, "ABC123")
+        self.assertEqual(calls[0][0], "write_item")
+        self.assertEqual(calls[1][0], "add_items_to_collection")  # 归入日期子分类
+        args = calls[0][1]
+        self.assertEqual(args["action"], "create")
+        self.assertEqual(args["itemType"], "journalArticle")
+        self.assertEqual(args["fields"]["title"], "小球藻对Cd的吸附")
+        self.assertEqual(args["fields"]["DOI"], "10.13287/j.1001-9332.202604.033")
+        self.assertEqual(args["fields"]["date"], "2026-01-01")
+        self.assertEqual(args["fields"]["abstractNote"], "研究小球藻对Cd的吸附机理。")
+        self.assertEqual(args["fields"]["publicationTitle"], "应用生态学报")
+        self.assertEqual(len(args["creators"]), 2)
+        # "Zhang Y" → rsplit 拆为 firstName="Zhang", lastName="Y"（空格拆分策略）
+        self.assertEqual(args["creators"][0], {"creatorType": "author", "firstName": "Zhang", "lastName": "Y"})
+        self.assertEqual(args["creators"][1], {"creatorType": "author", "firstName": "Li", "lastName": "X"})
+
+    def test_failure_returns_none(self):
+        paper = {"title": "T", "source": "doi:10.1/x"}
+        with mock.patch.object(daily_watch, "_mcp_call", side_effect=Exception("mcp down")):
+            self.assertIsNone(daily_watch._zotero_write_fallback(paper, None))
+
+
+class TestPubScholarRetrieval(unittest.TestCase):
+    """PubScholar 中文专项：日期归一化、记录转换、无 DOI 过滤。"""
+
+    def test_pub_date_to_iso(self):
+        self.assertEqual(daily_watch._pub_date_to_iso("2026-09-10", 2026), "2026-09-10")
+        self.assertEqual(daily_watch._pub_date_to_iso("2026-09", 2026), "2026-09-01")
+        self.assertEqual(daily_watch._pub_date_to_iso("2026", 2026), "2026-01-01")
+        self.assertEqual(daily_watch._pub_date_to_iso("", 2025), "2025-01-01")
+        self.assertEqual(daily_watch._pub_date_to_iso("", ""), "")
+
+    def test_item_to_candidate_clean_and_source(self):
+        item = {
+            "id": "abc123", "doi": "10.13287/j.1001-9332.202604.033",
+            "title": "小球藻<span class=\"Highlight\">提高</span>小麦抗性",
+            "abstracts": "为明确施加<span class=\"Highlight\">小球藻</span>的影响。",
+            "date": "2026", "year": 2026, "authors": ["Zhang Y", "Li X"],
+        }
+        c = daily_watch._pub_item_to_candidate(item)
+        self.assertIsNotNone(c)
+        self.assertEqual(c["title"], "小球藻提高小麦抗性")
+        self.assertEqual(c["abstract"], "为明确施加小球藻的影响。")
+        self.assertEqual(c["source"], "doi:10.13287/j.1001-9332.202604.033")
+        self.assertEqual(c["dates"], "created 2026-01-01; updated 2026-01-01")
+        self.assertEqual(c["authors"], "Zhang Y, Li X")
+        self.assertEqual(c["_source"], "PubScholar")
+        self.assertTrue(c["_query"].startswith("pubscholar:"))
+
+    def test_item_without_doi_dropped(self):
+        item = {"id": "x", "doi": "", "title": "无 DOI 论文", "abstracts": "摘要"}
+        self.assertIsNone(daily_watch._pub_item_to_candidate(item))
+        item2 = {"id": "y", "doi": "10.1/x", "title": "", "abstracts": "摘要"}
+        self.assertIsNone(daily_watch._pub_item_to_candidate(item2))
+
+    def test_source_key_compatible_with_dedup(self):
+        item = {"id": "abc", "doi": "10.13287/J.1001-9332.202604.033",
+                "title": "T", "abstracts": "A", "date": "2026", "year": 2026}
+        c = daily_watch._pub_item_to_candidate(item)
+        k = daily_watch._source_key(c)
+        self.assertEqual(k, "10.13287/J.1001-9332.202604.033")
+        # 与 EPMC/firecrawl 同 DOI 时应识别为同一 key（跨源去重）
+        self.assertEqual(k, daily_watch._source_key(
+            {"source": "doi:10.13287/j.1001-9332.202604.033"}))
+
+
+class TestEuropePMCRetrieval(unittest.TestCase):
+    """Europe PMC 小球藻专项检索：字段映射、source 优先级、失败降级。"""
+
+    @staticmethod
+    def _fake_payload():
+        return {
+            "hitCount": 3,
+            "resultList": {"result": [
+                {"id": "40000001", "pmid": "40000001", "pmcid": "PMC123",
+                 "doi": "10.1000/chlorella.a", "title": "Chlorella vulgaris growth A.",
+                 "authorString": "Zhang Y, Li X.", "pubYear": "2026",
+                 "firstPublicationDate": "2026-12-10",
+                 "abstractText": "Chlorella vulgaris cultivation study."},
+                {"id": "40000002", "pmid": "40000002", "pmcid": "",
+                 "doi": "", "title": "小球藻脂质积累 B",
+                 "authorString": "Wang Z.", "pubYear": "2026",
+                 "firstPublicationDate": "2026-12-09", "abstractText": ""},
+                {"id": "40000003", "pmid": "40000003", "pmcid": "",
+                 "doi": "10.1000/chlorella.c", "title": "No pubdate paper",
+                 "authorString": "", "pubYear": "2025",
+                 "firstPublicationDate": "", "abstractText": "abstract C"},
+            ]},
+        }
+
+    def _run_with(self, payload=None, side_effect=None):
+        import io
+        body = json.dumps(payload or self._fake_payload()).encode("utf-8")
+        resp = mock.MagicMock()
+        resp.__enter__ = mock.Mock(return_value=resp)
+        resp.__exit__ = mock.Mock(return_value=False)
+        resp.read.return_value = body
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=side_effect or [resp]) as u:
+            with mock.patch.object(daily_watch, "log"):
+                r = daily_watch.run_europepmc_chlorella(7, limit=10)
+        return r
+
+    def test_field_mapping_and_source_priority(self):
+        r = self._run_with()
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["hit_count"], 3)
+        self.assertEqual(r["candidates"], 3)
+        c = r["_candidates"]
+        # 有 DOI 优先 doi:
+        self.assertEqual(c[0]["source"], "doi:10.1000/chlorella.a")
+        self.assertEqual(c[0]["dates"], "created 2026-12-10; updated 2026-12-10")
+        self.assertEqual(c[0]["abstract"], "Chlorella vulgaris cultivation study.")
+        self.assertTrue(c[0]["_query"].startswith("epmc:"))
+        self.assertEqual(c[0]["_source"], "EuropePMC")
+        # 无 DOI 退 pmid:
+        self.assertEqual(c[1]["source"], "pmid:40000002")
+        self.assertEqual(c[1]["abstract"], "（无摘要）")
+        # firstPublicationDate 缺失退 pubYear
+        self.assertEqual(c[2]["dates"], "created 2025-01-01; updated 2025-01-01")
+
+    def test_source_key_compatible_with_dedup(self):
+        r = self._run_with()
+        keys = [daily_watch._source_key(p) for p in r["_candidates"]]
+        self.assertEqual(keys[0], "10.1000/CHLORELLA.A")
+        self.assertEqual(keys[1], "40000002")
+        # 与 firecrawl 候选同 DOI 时应被识别为同一 key
+        fake_firecrawl = {"source": "doi:10.1000/chlorella.a", "title": "dup"}
+        self.assertEqual(daily_watch._source_key(fake_firecrawl), keys[0])
+
+    def test_failure_degrades_to_empty(self):
+        r = self._run_with(side_effect=[OSError("net down")] * 3)
+        self.assertEqual(r["status"], "error")
+        self.assertEqual(r["candidates"], 0)
+        self.assertEqual(r["_candidates"], [])
+
+
+class TestIncrementalFilter(unittest.TestCase):
+    """增量模式：本地按 updated 日期 + Zotero 前置去重，分级降级。"""
+
+    def _paper(self, title, source, updated):
+        return {"title": title, "source": source,
+                "dates": f"created 2027-01-01; updated {updated}"}
+
+    def test_parse_updated_date_ignores_bad_created(self):
+        self.assertEqual(
+            daily_watch._parse_updated_date(
+                "created 2027-08-02; updated 2026-10-16"),
+            datetime.date(2026, 10, 16))
+        self.assertIsNone(daily_watch._parse_updated_date("无日期"))
+
+    def test_source_key(self):
+        self.assertEqual(
+            daily_watch._source_key({"source": "doi:10.3390/ijms27156764"}),
+            "10.3390/IJMS27156764")
+        self.assertEqual(daily_watch._source_key({"source": "pmid:42833513"}),
+                         "42833513")
+        self.assertIsNone(daily_watch._source_key({"source": "无来源"}))
+
+    def test_filters_old_and_in_zotero(self):
+        today = datetime.date.today()
+        fresh = (today - datetime.timedelta(days=2)).isoformat()
+        old = (today - datetime.timedelta(days=100)).isoformat()
+        papers = [
+            self._paper("新且未入库", "pmid:1001", fresh),
+            self._paper("新但已在库", "pmid:1002", fresh),
+            self._paper("老但不在库", "pmid:1003", old),
+        ]
+        kept, stat = daily_watch._filter_incremental(
+            papers, 7, {"1002"})  # 只有 1 篇 → 触发降级
+        self.assertEqual(len(kept), 2)  # 新未入库 + 老未入库（降级后不限日期）
+        self.assertTrue(stat["relaxed"])
+        self.assertEqual(stat["dropped_in_zotero"], 1)
+
+    def test_no_downgrade_when_enough_fresh(self):
+        today = datetime.date.today()
+        fresh = (today - datetime.timedelta(days=1)).isoformat()
+        papers = [self._paper(f"新{i}", f"pmid:{i}", fresh)
+                  for i in range(15)]
+        kept, stat = daily_watch._filter_incremental(papers, 7, set())
+        self.assertEqual(len(kept), 15)
+        self.assertFalse(stat["relaxed"])
+        self.assertEqual(stat["window_days"], 7)
+
+
 class TestEvalBudget(unittest.TestCase):
     """评估全局预算：超预算截断，已评部分照常进精选与日报。"""
 
@@ -472,8 +904,9 @@ class TestEvalBudget(unittest.TestCase):
             for p in chunk]
         mock_eval.pick_top.return_value = []
 
-        # 单调假时钟：第一次调用（t_eval 赋值）返回 0，之后每次段间检查返回 1600
-        clock = mock.Mock(side_effect=[0] + [1600] * 10)
+        # 单调假时钟：第一次调用（t_eval 赋值）返回 0，之后每次段间检查返回
+        # 当前预算 + 100，确保无论 EVAL_BUDGET_S 调成多少都稳定触发截断。
+        clock = mock.Mock(side_effect=[0] + [daily_watch.EVAL_BUDGET_S + 100] * 10)
         with mock.patch.dict(sys.modules,
                              {"paper_eval": mock_eval,
                               "paper_fetch": None}), \
@@ -670,10 +1103,13 @@ class TestFailedKeywordsRerun(unittest.TestCase):
     """run_firebridge：批次失败的关键词回传，供日报补跑提示。"""
 
     def test_failed_keywords_returned(self):
-        # 两批：第一批 rc≠0 失败，第二批成功 → failed_keywords 只含第一批
+        # 两批：第一批两次都失败（含自动重试），第二批成功
+        # → failed_keywords 只含第一批。
         results = [mock.Mock(returncode=1, stdout="", stderr="rate limited"),
+                   mock.Mock(returncode=1, stdout="", stderr="rate limited"),
                    mock.Mock(returncode=0, stdout="", stderr="")]
         with mock.patch("daily_watch.subprocess.run", side_effect=results), \
+             mock.patch("daily_watch.time.sleep"), \
              mock.patch("daily_watch.log"), \
              mock.patch.object(daily_watch, "VENV_PY") as vpy:
             vpy.is_file.return_value = True

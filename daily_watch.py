@@ -29,6 +29,78 @@ import paths
 WORKBENCH = paths.BASE
 WORKBENCH_PY = WORKBENCH / "workbench.py"
 STATE_DIR = WORKBENCH / "tasks_state"
+# Zotero 入库失败队列：MCP 不可用时把待入库条目持久化，次日补入，避免静默丢失。
+PENDING_ZOTERO = STATE_DIR / "pending_zotero.json"
+# P2-4 检索去重前置：daily_watch(19:00) 把当次候选标识导出，harvest(19:40) 只消费
+# 当天文件，避免为同一批文献重复下载 PDF / 重复走网络检索。带日期防跨天误用。
+SHARED_SEEN_IDS = STATE_DIR / "shared_seen_ids.json"
+
+
+def _export_shared_seen_ids(candidates: list[dict]) -> None:
+    """导出当次候选的 DOI/PMID 标识供 harvest 前置去重（只写当天，失败不阻断）。"""
+    try:
+        ids = set()
+        for p in candidates:
+            if p.get("doi"):
+                ids.add("doi:" + str(p["doi"]).strip().lower().rstrip(".,"))
+            if p.get("pmid"):
+                ids.add("pmid:" + str(p["pmid"]).strip())
+        SHARED_SEEN_IDS.write_text(json.dumps({
+            "date": datetime.date.today().isoformat(),
+            "count": len(ids),
+            "ids": sorted(ids),
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        log(f"  ▸ 共享检索标识 {len(ids)} 个 → harvest 前置去重（P2-4）")
+    except Exception as e:
+        log(f"  ⚠ 共享标识导出失败（不阻断）: {type(e).__name__}: {str(e)[:80]}")
+
+
+def _pending_load() -> list[dict]:
+    """读待补入队列；文件损坏时返回空，不阻塞主流程。"""
+    try:
+        if not PENDING_ZOTERO.is_file():
+            return []
+        d = json.loads(PENDING_ZOTERO.read_text(encoding="utf-8"))
+        return d.get("items", []) if isinstance(d, dict) else []
+    except Exception:
+        return []
+
+
+def _pending_save(items: list[dict]) -> None:
+    """写回待补入队列（保留最近 3 天，按 added 日期过滤）。"""
+    import datetime as _dt
+    cutoff = (_dt.date.today() - _dt.timedelta(days=3)).isoformat()
+    keep = [it for it in items if (it.get("added") or "")[:10] >= cutoff]
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        PENDING_ZOTERO.write_text(
+            json.dumps({"items": keep}, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError as e:
+        log(f"  ⚠ 失败队列写入失败: {str(e)[:80]}")
+
+
+def _pending_enqueue(pending: list[dict], ident: str, paper: dict) -> None:
+    """把入库失败的条目加入队列（按 ident 去重），保留补入库所需的最小题录。"""
+    ident = (ident or "").strip().lower()
+    if not ident or any((x.get("ident") or "").lower() == ident for x in pending):
+        return
+    pending.append({
+        "ident": ident,
+        "source": paper.get("source", ""),
+        "title": paper.get("title", ""),
+        "abstract": (paper.get("abstract") or "")[:500],
+        "authors": paper.get("authors", [])[:5],
+        "year": paper.get("year", ""),
+        "doi": paper.get("doi", ""),
+        "added": datetime.date.today().isoformat(),
+    })
+
+
+def _pending_remove(pending: list[dict], ident: str) -> None:
+    """补入成功后从队列移除。"""
+    ident = (ident or "").strip().lower()
+    pending[:] = [x for x in pending if (x.get("ident") or "").lower() != ident]
 
 
 def _bases() -> dict:
@@ -36,11 +108,10 @@ def _bases() -> dict:
 
     2026-12-07 路径脱敏：本机绝对路径全部进 config.json 的 meta.bases，
     环境变量可覆盖；这里只取展开后的值，不再在本文件里写死路径。
+    2026-12-20 统一走 workbench_paths 模块，避免各脚本各写一套解析。
     """
-    import json as _json
-    with (WORKBENCH / "config.json").open("r", encoding="utf-8") as f:
-        cfg = _json.load(f)
-    return paths.resolve_config(cfg)["meta"]["bases"]
+    import workbench_paths as _wp
+    return _wp.bases()
 
 
 B = _bases()
@@ -58,15 +129,21 @@ _ZOTERO_MCP_CALL = Path(B["workbuddy"]) / "mcp_call.py"
 BATCH = 6
 # 近 3 年：滚动窗口（今天往前 3 年），下推 firecrawl 服务端过滤
 WINDOW_YEARS = 3
-TOP_LIMIT = 3
-# 逐篇评估上限：12 关键词 × 4 条 = 48 候选，全评 ~20 分钟太重；
+TOP_LIMIT = 5
+# 逐篇评估上限：12 关键词 × 6 条 = 72 候选，全评 ~30 分钟太重；
 # 按关键词多样性截断（每词至多 EVAL_PER_KW 篇），覆盖全部课题方向
-EVAL_PER_KW = 2
-EVAL_MAX = 24
+EVAL_PER_KW = 3
+EVAL_MAX = 36
 # 评估全局预算：litlib._post 单篇 HTTP 超时 600s，若 Ollama 换驻模型时
-# 某篇卡满，24 篇可拖到 40min+。分片评估，超预算即停，日报注明已评 X/Y。
-EVAL_BUDGET_S = 1500   # 25min
+# 某篇卡满，36 篇可拖到 60min+。分片评估，超预算即停，日报注明已评 X/Y。
+EVAL_BUDGET_S = 2400   # 40min
 EVAL_CHUNK = 6         # 每段 6 篇，段间检查已用时间
+# 评估模型标签：从 paper_eval.EVAL_MODEL 动态取（2026-12-21 从 gemma3:4b
+# 切换到 openscience/qwen3-4b-nothink-ctx-20480，模型被删导致全 unsure）
+EVAL_MODEL_LABEL = "qwen3-4b-nothink"
+# 全文获取预算：多数论文非 OA 无 PMCID（数据源限制），偶有 EBI 500 会
+# 退避 48s+超时 90s，单篇可卡 160s。设总预算防 5 篇全卡拖垮整轮。
+FULLTEXT_BUDGET_S = 300  # 5min
 
 # StudyLab 工具模块（paper_eval / paper_fetch）所在目录：
 # paper_fetch 依赖 defusedxml，系统 Python 与 StudyLab venv 都已安装
@@ -138,6 +215,51 @@ def load_keywords() -> list[str]:
     return kws
 
 
+def _clean_dates(dates: str) -> str:
+    """清洗日期标注：火crawl 的 created 字段偶发未来日期（如 2027），
+    只保留可信部分，避免日报里出现"2027-01-01"这种脏数据误导。"""
+    if not dates:
+        return "未标注"
+    import re as _re
+    now_year = datetime.datetime.now().year
+    parts = []
+    for seg in str(dates).split(";"):
+        seg = seg.strip()
+        if not seg:
+            continue
+        m = _re.search(r"(20\d{2})-(\d{2})-(\d{2})", seg)
+        if m:
+            y = int(m.group(1))
+            # 未来年份（> 今年+1，容忍 1 年时区/预印本误差）判为脏数据，剔除
+            if y > now_year + 1:
+                continue
+        parts.append(seg)
+    return "; ".join(parts) if parts else "未标注（原始日期异常已剔除）"
+
+
+def _archive_report_if_exists(report_path: Path) -> None:
+    """同日多路写同一份日报时，先把旧版归档为 <名>.HHMM.md 再写新版，
+    避免 12:00 与 19:00 两路互相覆盖导致中午产出丢失。"""
+    if not report_path.is_file():
+        return
+    try:
+        stamp = datetime.datetime.fromtimestamp(
+            report_path.stat().st_mtime).strftime("%H%M")
+        archive = report_path.with_name(
+            f"{report_path.stem}.{stamp}{report_path.suffix}")
+        if archive.exists():
+            # 同一分钟内重复写：加秒避免覆盖归档本身
+            stamp = datetime.datetime.fromtimestamp(
+                report_path.stat().st_mtime).strftime("%H%M%S")
+            archive = report_path.with_name(
+                f"{report_path.stem}.{stamp}{report_path.suffix}")
+        report_path.replace(archive)
+        log(f"  旧版日报已归档 → {archive.name}")
+    except Exception as e:
+        # 归档失败不阻断写新日报
+        log(f"  ⚠ 日报归档失败（继续写新版）: {str(e)[:80]}")
+
+
 def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
                   unsure_n: int, zotero: dict,
                   note: str | None = None) -> None:
@@ -149,21 +271,33 @@ def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
     """
     today = datetime.datetime.now().strftime("%Y-%m-%d")
     report = [f"# 文献日报 · {today}", ""]
+    # 入库状态横幅：把"今天有没有真正入库"放在日报最显眼处，避免静默失败被掩盖
+    z_ok, z_failed, z_skipped = zotero.get("ok", 0), zotero.get("failed", 0), zotero.get("skipped", 0)
+    if z_failed > 0:
+        report += [
+            f"> ⚠️ **入库异常**：成功 {z_ok} / 失败 {z_failed} / 跳过 {z_skipped}。"
+            f"失败条目已写入失败队列，次日自动补入；请留意 Zotero MCP 状态。", ""]
+    elif z_ok == 0 and z_skipped == 0:
+        report += ["> ⚠️ **今日无入库**：成功 0 / 失败 0 / 跳过 0，请检查检索是否有 keep。", ""]
+    else:
+        report += [f"> ✅ **入库正常**：成功 {z_ok} / 失败 {z_failed} / 跳过 {z_skipped}。", ""]
     if note:
         report += [note, ""]
     report += [
               f"候选 {judged_n} 篇（近 3 年，雷达关键词）｜"
               f"keep={keeps_n} skip={skips_n} unsure={unsure_n}", "",
-              "评估模型 gemma3:4b（本地 CPU，逐篇判断）；"
+              f"评估模型 {EVAL_MODEL_LABEL}（本地 CPU，逐篇判断）；"
               "novelty 必须有摘要原文支撑，脑补一律标'摘要未涉及'。",
               f"Zotero 同步：成功 {zotero['ok']} / 失败 {zotero['failed']} / "
-              f"跳过 {zotero['skipped']}（分类「文献雷达」）", ""]
+              f"跳过 {zotero['skipped']}（入库「文献雷达 > 日期」+ 主题子分类）", "",
+              f"主题归类：{zotero.get('topics', 0)} 篇归入 9 个研究主题子分类"
+              f"（小球藻环境/高值/机理、微藻、药物递送、AI、蛋白工程、微生物组、其他）", ""]
     for i, p in enumerate(top, 1):
         j = p.get("judgment", {}) if isinstance(p, dict) else {}
         report += [
             f"## {i}. {p.get('title', '无标题') if isinstance(p, dict) else str(p)}",
             f"- **来源**: {p.get('source', '无来源') if isinstance(p, dict) else ''} ｜ "
-            f"**日期**: {p.get('dates', '未标注') if isinstance(p, dict) else ''}",
+            f"**日期**: {_clean_dates(p.get('dates', '')) if isinstance(p, dict) else '未标注'}",
             f"- **判定**: {j.get('verdict', '?').upper()} ｜ "
             f"**耗时**: {j.get('elapsed_s', '?')}s",
             f"- **创新点**: {j.get('novelty', '—')}",
@@ -173,8 +307,10 @@ def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
         ]
         ft = p.get("fulltext") or {} if isinstance(p, dict) else {}
         if isinstance(ft, dict) and ft.get("ok"):
-            report.append(f"- **全文**: `{ft['path']}`（{ft['chars']} 字符，"
-                          f"入库副本 inbox/{Path(ft['inbox_path']).name}）")
+            label = ("全文" if not ft.get("is_metadata_only") else "元数据")
+            inbox_name = Path(ft["inbox_path"]).name if ft.get("inbox_path") else "无（元数据版无入库副本）"
+            report.append(f"- **{label}**: `{ft['path']}`（{ft['chars']} 字符，"
+                          f"入库副本 inbox/{inbox_name}）")
         else:
             report.append(f"- **全文**: 未获取（{ft.get('error', '未尝试') if isinstance(ft, dict) else '未尝试'}）")
         report.append("")
@@ -188,6 +324,7 @@ def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     report_path = REPORT_DIR / f"daily_watch_{today}.md"
+    _archive_report_if_exists(report_path)
     report_path.write_text("\n".join(report), encoding="utf-8")
     log(f"  日报 → {report_path}")
 
@@ -255,7 +392,43 @@ def _append_rerun_hint(failed_kws: list[str]) -> None:
         log(f"  ⚠ 日报追加补跑提示失败: {e}")
 
 
-def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
+def _is_chlorella_paper(paper: dict) -> bool:
+    """判断候选是否与小球藻相关（标题/摘要/检索词）。"""
+    text = " ".join(str(paper.get(k, "")) for k in
+                    ("title", "abstract", "_query")).lower()
+    return "chlorella" in text or "小球藻" in text
+
+
+def _is_english_paper(paper: dict) -> bool:
+    """判断候选是否为英文文献：标题含 CJK 汉字即判为中文，否则英文。
+
+    只用标题（语种的强信号，摘要里偶有中文引述会误判）。零依赖。
+    """
+    title = str(paper.get("title", "") or "")
+    return not any("\u4e00" <= ch <= "\u9fff" for ch in title)
+
+
+def _focus_first(papers: list[dict], enabled: bool,
+                 prefer_english: bool = False) -> list[dict]:
+    """稳定前置：英文优先（可选） > 小球藻优先（可选）。
+
+    两个开关都关时 key 恒为 (0,0)，稳定排序保持原顺序；不改候选集合。
+    只影响 Top5 精选排序，评估与 Zotero 入库链路完全不动。
+    """
+    if not enabled and not prefer_english:
+        return papers
+
+    def key(p: dict):
+        lang = (0 if _is_english_paper(p) else 1) if prefer_english else 0
+        chloro = (0 if _is_chlorella_paper(p) else 1) if enabled else 0
+        return (lang, chloro)
+
+    return sorted(papers, key=key)
+
+
+def _eval_and_report(candidates: list[dict], top_limit: int = 3,
+                     focus_chlorella: bool = False,
+                     prefer_english: bool = False) -> dict:
     """逐篇评估 → 精选 → 写日报。这是「思考型」环节。
 
     每条退出路径都调 _write_report：任一环节崩了日报仍落盘，
@@ -307,7 +480,7 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
                       note="评估未进行：Ollama 正在换驻模型，候选已落 inbox，可稍后手动 lit ingest。")
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
-    log(f"  ▸ 逐篇评估 {len(candidates)} 篇（gemma3:4b，约 {len(candidates) * 25}s，预算 {EVAL_BUDGET_S}s）")
+    log(f"  ▸ 逐篇评估 {len(candidates)} 篇（{EVAL_MODEL_LABEL}，约 {len(candidates) * 25}s，预算 {EVAL_BUDGET_S}s）")
     judged: list[dict] = []
     eval_truncated = False
     t_eval = time.time()
@@ -340,22 +513,30 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
     log(f"  评估完成：keep={keeps_n} skip={skips_n} unsure={unsure_n}")
 
     try:
-        top = paper_eval.pick_top(judged, limit=top_limit)
+        top = paper_eval.pick_top(
+            _focus_first(judged, focus_chlorella, prefer_english),
+            limit=top_limit)
     except Exception as e:
         log(f"  ✗ 精选失败: {str(e)[:120]}")
         top = []
     log(f"  精选 Top{len(top)}")
 
-    # 全文获取：Top3 逐篇抓 EBI 全文（PMC 直链被反爬，EBI REST 可达）
+    # 全文获取：Top N 逐篇抓 EBI 全文（PMC 直链被反爬，EBI REST 可达）
     try:
         import paper_fetch
     except Exception as e:
         log(f"  ⚠ paper_fetch 导入失败，跳过全文获取: {e}")
         paper_fetch = None
     if paper_fetch:
-        log(f"  ▸ 全文获取 {len(top)} 篇（EBI EuropePMC）")
-        for p in top:
+        log(f"  ▸ 全文获取 {len(top)} 篇（EBI EuropePMC，预算 {FULLTEXT_BUDGET_S}s）")
+        t_fulltext = time.time()
+        for idx, p in enumerate(top):
             src = p.get("source", "")
+            if time.time() - t_fulltext > FULLTEXT_BUDGET_S:
+                p["fulltext"] = {"ok": False,
+                                 "error": "全文预算耗尽，未尝试（非 OA 论文通常无全文）"}
+                log(f"    ⊘ {src}: 全文预算耗尽，跳过剩余 {len(top) - idx} 篇")
+                continue
             try:
                 r = paper_fetch.fetch_fulltext(src)
             except Exception as e:
@@ -367,14 +548,14 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3) -> dict:
                 log(f"    ✗ {src}: {r.get('error', '未知错误')}")
 
     # Zotero 入库：所有 keep 篇都归档（用户要求"所有论文放 Zotero"），
-    # Top3 是精选重点（写思路笔记）；其余 keep 也入库但不写笔记，避免
-    # 日报外论文丢失。unsure/skip 不入库。
+    # 全部 keep 入库并写「评估思路」子笔记（用户要求所有论文都要有思路笔记）；
+    # unsure/skip 不入库。
     zotero_pool = [p for p in judged
                    if p.get("judgment", {}).get("verdict") == "keep"]
-    log(f"  ▸ Zotero 归档 keep×{len(zotero_pool)}（Top{TOP_LIMIT} 重点+其余 keep）")
-    zotero = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0}
+    log(f"  ▸ Zotero 归档 keep×{len(zotero_pool)}（全部入库并写思路笔记）")
+    zotero = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0, "topics": 0}
     try:
-        zotero = _zotero_add(zotero_pool, note_only_top=top_limit)
+        zotero = _zotero_add(zotero_pool, note_only_top=None)
     except Exception as e:
         log(f"  ✗ Zotero 入库失败: {str(e)[:120]}")
 
@@ -477,6 +658,172 @@ def _mcp_call(name: str, args: dict, retries: int = 2) -> dict:
     raise last  # unreachable
 
 
+def _zotero_existing_ids(collection_key: str = "6EJMDI2M") -> set[str]:
+    """拉取 Zotero 分类现有 DOI/PMID/PMCID（大写），供检索阶段前置去重。
+    失败返回空集合，不阻塞主流程——入库时 _zotero_add 还有一层去重兜底。
+    """
+    existing: set[str] = set()
+    try:
+        r0 = _mcp_call("get_collection_items",
+                       {"collectionKey": collection_key, "limit": 500})
+        content0 = (r0.get("result", {}) or {}).get("content") or [{}]
+        text0 = content0[0].get("text", "[]") if content0 else "[]"
+        items = json.loads(text0) if isinstance(text0, str) else []
+        if isinstance(items, list):
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                for k in ("DOI", "PMID", "PMCID"):
+                    v = (it.get(k) or "").strip().upper()
+                    if v:
+                        existing.add(v)
+        log(f"  ▸ 前置去重：Zotero「文献雷达」已有 {len(existing)} 个标识")
+    except Exception as e:
+        log(f"  ⚠ 前置去重拉取失败（入库时仍会去重）: {str(e)[:80]}")
+    return existing
+
+
+def _parse_updated_date(dates: str):
+    """从 'created 2027-xx; updated 2026-10-16' 提取真实 updated 日期。
+    firecrawl 的 created 字段异常（实测返回未来年份），只信 updated。
+    """
+    marker = "updated "
+    text = dates or ""
+    idx = text.find(marker)
+    if idx < 0:
+        return None
+    frag = text[idx + len(marker):].strip().split(";")[0].strip()
+    try:
+        return datetime.date.fromisoformat(frag)
+    except (ValueError, TypeError):
+        return None
+
+
+def _source_key(paper: dict) -> str | None:
+    """从 source 提取裸标识（去前缀、大写），与 Zotero 字段比对。
+    不依赖 pmcid 反查（反查失败会误判为新论文）。
+    """
+    s = (paper.get("source") or "").strip()
+    low = s.lower()
+    for prefix in ("doi:", "pmid:", "pmcid:"):
+        if low.startswith(prefix):
+            return s[len(prefix):].strip().upper()
+    return None
+
+
+def _normalize_id(val: str, prefix: str) -> str:
+    """归一化一个文献标识：DOI 去协议头/小写/去尾标点，PMID/PMCID 去空格大写。"""
+    v = (val or "").strip()
+    if prefix == "doi:":
+        v = v.lower()
+        for p in ("https://doi.org/", "http://doi.org/", "doi:"):
+            if v.startswith(p):
+                v = v[len(p):]
+        return v.rstrip(".,;")
+    return v.upper()
+
+
+def _candidate_keys(paper: dict) -> set[str]:
+    """取候选的全部归一化标识键（source + doi/pmid 字段）。
+
+    同一篇文献在不同来源可能分别以 PMID 或 DOI 出现（firecrawl 给 DOI、
+    EPMC 给 PMID），双字段取键让两类记录能互相命中，避免跨源重复入库。
+    """
+    keys: set[str] = set()
+    src = (paper.get("source") or "").strip()
+    low = src.lower()
+    for prefix in ("doi:", "pmid:", "pmcid:"):
+        if low.startswith(prefix):
+            val = _normalize_id(src[len(prefix):], prefix)
+            if val:
+                keys.add(prefix + val)
+    for field, prefix in (("doi", "doi:"), ("pmid", "pmid:")):
+        val = _normalize_id(str(paper.get(field) or ""), prefix)
+        if val:
+            keys.add(prefix + val)
+    return keys
+
+
+def _dedup_candidates(candidates: list[dict]) -> tuple[list[dict], dict]:
+    """候选池全局去重：按 DOI/PMID/PMCID 归一化键，同一篇只保留一条。
+
+    背景：主路 run_firebridge 按关键词分批检索，不同批次可能捞到同一篇
+    （各批次摘要片段还不同）；现有去重只覆盖 EPMC/PubScholar 追加阶段，
+    主路内部重复会一路带进评估 → Top5 → Zotero 重复入库。这里在候选定稿后
+    统一去重，重复条目保留摘要更全的一条（EPMC 完整摘要 > 标题级摘要）。
+    无任何标识的候选一律保留，不误删。
+    """
+    kept: list[dict] = []
+    key_to_idx: dict[str, int] = {}
+    dup_log: list[dict] = []
+    for p in candidates:
+        keys = _candidate_keys(p)
+        hit = next((key_to_idx[k] for k in keys if k in key_to_idx), None)
+        if hit is None:
+            for k in keys:
+                key_to_idx[k] = len(kept)
+            kept.append(p)
+            continue
+        old = kept[hit]
+        new_len = len(str(p.get("abstract") or ""))
+        old_len = len(str(old.get("abstract") or ""))
+        winner = p if new_len > old_len else old
+        loser = old if new_len > old_len else p
+        dup_log.append({"kept": winner.get("source", ""),
+                        "dropped": loser.get("source", "")})
+        if winner is p:
+            for k in _candidate_keys(old):
+                if key_to_idx.get(k) == hit:
+                    del key_to_idx[k]
+            kept[hit] = p
+            for k in keys:
+                key_to_idx[k] = hit
+    stat = {
+        "before": len(candidates),
+        "after": len(kept),
+        "removed": len(candidates) - len(kept),
+        "duplicates": dup_log[:20],
+    }
+    return kept, stat
+
+
+def _filter_incremental(candidates: list[dict], days: int,
+                        existing_ids: set[str]) -> tuple[list[dict], dict]:
+    """增量过滤：按 updated 日期 + Zotero 已有标识剔除老论文。
+
+    分级降级，避免「近 N 天确实没有新论文」时日报空掉：
+      级1 = N 天内且未入库 → 级2 = 放宽到 30 天且未入库 → 级3 = 只去重不限日期。
+    """
+    today = datetime.date.today()
+
+    def fresh_enough(p: dict, window: int) -> bool:
+        upd = _parse_updated_date(p.get("dates", ""))
+        return upd is not None and (today - upd).days <= window
+
+    def not_in_zotero(p: dict) -> bool:
+        k = _source_key(p)
+        return bool(k) and k not in existing_ids
+
+    stat: dict = {}
+    window = days
+    filtered = [p for p in candidates
+                if fresh_enough(p, window) and not_in_zotero(p)]
+    if len(filtered) < 12:
+        window = max(days, 30)
+        filtered = [p for p in candidates
+                    if fresh_enough(p, window) and not_in_zotero(p)]
+    if len(filtered) < 12:
+        window = 0   # 只去重，不限日期
+        filtered = [p for p in candidates if not_in_zotero(p)]
+
+    stat["window_days"] = window
+    stat["kept"] = len(filtered)
+    stat["dropped_in_zotero"] = sum(
+        1 for p in candidates if not not_in_zotero(p))
+    stat["relaxed"] = window != days
+    return filtered, stat
+
+
 def _ensure_day_collection(parent_key: str, day: str) -> str | None:
     """查找/创建日期子分类「文献雷达 > YYYY-MM-DD」，返回其 key。
 
@@ -500,6 +847,142 @@ def _ensure_day_collection(parent_key: str, day: str) -> str | None:
         return None
 
 
+# ── 主题子分类（2026-12-17：12:00 路也按研究主题归类，与早路对齐） ──
+# 词表与 D:\05_Soft\HermesSci\radar\zotero_export.py 同步（加权打分，泛词降权避免误伤）。
+# 内嵌而非跨目录 import：12:00 走 cmd.exe /c run_watch.bat，保持本脚本自包含、零新增依赖。
+TOPIC_KEYWORDS = [
+    ("小球藻-环境修复", [
+        ("6ppdq", 3), ("norfloxacin", 3), ("sulfamethoxazole", 3),
+        ("wastewater", 3), ("heavy metal", 3), ("环境修复", 3), ("废水", 3),
+        ("污水处理", 3), ("抗生素", 2), ("degrad", 2), ("降解", 2),
+        ("去除", 2), ("污染", 2), ("抗性", 2), ("remediation", 2),
+        ("ecotoxic", 2), ("土壤", 2), ("重金属", 2), ("铜", 1), ("锌", 1),
+    ]),
+    ("小球藻-高值产物", [
+        ("oil extraction", 3), ("enhanced oil", 3), ("lutein", 3),
+        ("carotenoid", 3), ("叶黄素", 3), ("高值", 3), ("冰淇淋", 3),
+        ("饼干", 3), ("食品", 2), ("饲料", 2), ("biomass", 2),
+        ("生物质", 2), ("细胞壁", 2), ("cell wall", 2), ("protein content", 2),
+        ("油脂", 2), ("脂质", 2), ("feed", 1), ("蛋白", 1),
+    ]),
+    ("小球藻-培养与机理", [
+        ("crispr", 3), ("转录", 3), ("组学", 3), ("arabinosyl", 3),
+        ("amc-2", 3), ("salinity", 2), ("盐度", 2), ("生理", 2),
+        ("physiolog", 2), ("transcriptom", 2), ("metabolic reprogram", 2),
+        ("photosynthe", 2), ("光照", 2), ("培养", 2), ("光生物反应器", 3),
+        ("nutraceutical", 2), ("phytochemical", 2),
+    ]),
+    ("微藻-其他", [
+        ("cyanobacteria", 3), ("microalgae", 3), ("microalgal", 3),
+        ("蓝藻", 3), ("微藻", 3), ("gyrotactic", 3), ("algae", 2),
+        ("fermentation pathways", 2), ("microalgal peptides", 3),
+        ("algal metabolism", 3), ("algal", 2), ("微塑料", 2),
+    ]),
+    ("药物递送与细胞治疗", [
+        ("lipid nanoparticle", 3), ("lnp", 3), ("mrna", 3), ("liposom", 3),
+        ("antibody-drug", 3), ("adc", 2), ("drug delivery", 3), ("递送", 3),
+        ("buccal", 3), ("car-t", 3), ("nk cell", 3), ("细胞治疗", 3),
+        ("vaccine", 3), ("bispecific", 3), ("双抗", 3), ("nanoparticle", 2),
+        ("抗体", 2), ("antibody", 2), ("免疫", 2), ("脂质体", 2),
+    ]),
+    ("AI与计算药学", [
+        ("artificial intelligence", 3), ("deep learning", 3),
+        ("machine learning", 3), ("人工智能", 3), ("深度学习", 3),
+        ("机器学习", 3), ("binding site", 3), ("protein-compound", 3),
+        ("genome-scale metabolic", 3), ("代谢模型", 3), ("computational", 2),
+        ("in silico", 2), ("drug discovery", 2), ("药物发现", 2),
+        ("prediction", 2), ("预测", 1),
+    ]),
+    ("蛋白与酶工程", [
+        ("protein engineering", 3), ("蛋白工程", 3), ("elastin-like", 3),
+        ("arabinosyltransferase", 3), ("protein scaffold", 3),
+        ("protein therapeutics", 3), ("重组蛋白", 3),
+        ("enzyme", 2), ("conjugate", 2), ("抗体偶联", 2), ("酶", 1),
+    ]),
+    ("微生物组与天然产物", [
+        ("probiotic", 3), ("益生菌", 3), ("microbiome", 3), ("微生物组", 3),
+        ("gut microbiota", 3), ("quorum sensing", 3), ("dark matter", 3),
+        ("microbial natural product", 3), ("natural product", 2),
+        ("microbial", 2), ("抗生素发现", 2),
+    ]),
+]
+TOPIC_FALLBACK = "其他"   # 无命中兜底（上一轮已建此子分类）
+
+
+def _classify_topic(title: str, abstract: str = "") -> str:
+    """按标题+摘要加权打分归入一个研究主题；无命中归「其他」。
+
+    与早路 zotero_export.classify 同权重，保证两路归类结果一致。
+    """
+    t = (title or "").lower()
+    a = (abstract or "").lower()
+    scores: dict = {}
+    for name, kw_weights in TOPIC_KEYWORDS:
+        score = 0
+        for kw, w in kw_weights:
+            if kw in t:
+                score += w + 1      # 标题命中权重更高
+            elif kw in a:
+                score += w
+        if score > 0:
+            scores[name] = score
+    if not scores:
+        return TOPIC_FALLBACK
+    return max(scores.items(), key=lambda kv: kv[1])[0]
+
+
+def _ensure_topic_collections(parent_key: str) -> dict:
+    """确保 9 个主题子分类存在，返回 {主题名: key}；失败的主题跳过、不阻塞。"""
+    names = [n for n, _ in TOPIC_KEYWORDS] + [TOPIC_FALLBACK]
+    keys: dict = {}
+    try:
+        r = _mcp_call("get_subcollections", {"collectionKey": parent_key})
+        subs = json.loads(r.get("result", {}).get("content", [{}])[0].get("text", "[]"))
+        existing = ({s.get("name"): s.get("key") for s in subs
+                     if isinstance(s, dict) and s.get("name") and s.get("key")}
+                    if isinstance(subs, list) else {})
+    except Exception as e:
+        log(f"  ⚠ 主题子分类拉取失败（将尝试重建）: {str(e)[:60]}")
+        existing = {}
+    for name in names:
+        if name in existing:
+            keys[name] = existing[name]
+            continue
+        try:
+            r2 = _mcp_call("create_collection", {
+                "name": name, "parentCollection": parent_key})
+            data = json.loads(r2.get("result", {}).get("content", [{}])[0].get("text", "{}"))
+            if data.get("key"):
+                keys[name] = data["key"]
+        except Exception as e:
+            log(f"  ⚠ 主题子分类「{name}」创建失败: {str(e)[:60]}")
+    return keys
+
+
+def _file_into_topic(item_key: str, paper: dict, topic_keys: dict) -> str | None:
+    """把已入库条目归入对应主题子分类（只加关联，不建新条目）。
+
+    成功返回主题名，失败返回 None；任何异常都吞掉、不阻塞入库主流程。
+    """
+    if not item_key:
+        return None
+    title = str(paper.get("title") or "")
+    abstract = str(paper.get("abstract") or paper.get("summary")
+                   or paper.get("snippet") or "")
+    topic = _classify_topic(title, abstract)
+    tkey = topic_keys.get(topic)
+    if not tkey:
+        return None
+    try:
+        _mcp_call("add_items_to_collection",
+                  {"itemKeys": [item_key], "collectionKey": tkey})
+        log(f"    ◈ 主题归类「{topic}」← {title[:36]}")
+        return topic
+    except Exception as e:
+        log(f"    ⚠ 主题归类失败「{topic}」: {str(e)[:60]}")
+        return None
+
+
 def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
                 note_only_top: int | None = None) -> dict:
     """把论文加入 Zotero「文献雷达」分类。
@@ -510,7 +993,7 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
     走模块级 _mcp_call（subprocess 调 mcp_call.py）；Zotero 未启动时
     自动拉起，拉不起才降级 skipped，不阻塞主流程。
     """
-    result = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0}
+    result = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0, "topics": 0}
 
     if not _ZOTERO_MCP_CALL.is_file():
         log(f"  ✗ 找不到 Zotero MCP 调用脚本: {_ZOTERO_MCP_CALL}")
@@ -565,15 +1048,31 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
     today_str = datetime.datetime.now().strftime("%Y-%m-%d")
     target_key = _ensure_day_collection(collection_key, today_str)
 
+    # 主题子分类（2026-12-17）：确保 9 个主题存在，入库后按标题归入对应主题
+    topic_keys = _ensure_topic_collections(collection_key)
+
     log(f"  ▸ Zotero 入库 {len(top)} 篇 → "
         f"{'文献雷达 > ' + today_str if target_key else '文献雷达'}"
-        f"（分类内已有 {len(existing)} 个标识）")
+        f"（分类内已有 {len(existing)} 个标识；主题子分类 {len(topic_keys)} 个）")
     # 笔记写入限流：MCP 半死状态下 write_note 每篇白等 2×300s（重试上限），
     # 连续失败 3 次就停笔记环节——入库照常，不再为每篇笔记耗掉十分钟。
     note_fails = 0
     NOTE_FAIL_LIMIT = 3
+    # 入库熔断：MCP 半死时 add_by_identifier 每篇 ~66s 全失败，连续 3 篇即停，
+    # 剩余篇目写入失败队列次日补入（本次日报仍完整落盘）。
+    add_fails_streak = 0
+    ADD_FAIL_LIMIT = 3
+    pending = _pending_load()
+    if pending:
+        log(f"  ▸ 失败队列有 {len(pending)} 篇待补入，先尝试补入...")
+        # 把队列里的条目并入本次待入库列表（按标识去重，排在前面优先补）
+        pending_idents = {str(x.get("ident", "")).lower() for x in pending}
+        top = [p for p in top
+               if str(_source_to_identifier(p.get("source", "")) or "").lower() not in pending_idents] + pending
+        log(f"  ▸ 合并后待入库 {len(top)} 篇（队列 {len(pending)} 篇优先）")
     for idx, p in enumerate(top):
-        ident = _source_to_identifier(p.get("source", ""))
+        # 队列条目自带 ident（避免重复联网反查），新候选从 source 解析
+        ident = p.get("ident") or _source_to_identifier(p.get("source", ""))
         if not ident:
             log(f"    - 跳过（无 DOI/PMID）: {p.get('title', '?')[:40]}")
             result["skipped"] += 1
@@ -598,8 +1097,15 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
             status = results[0].get("status", "?") if results else "?"
             if status in ("imported", "duplicate", "existing", "exists"):
                 result["ok"] += 1
+                _pending_remove(pending, ident)  # 补入成功，移出队列
                 log(f"    ✓ {ident} → {status}")
-                # 「思路」作为子笔记挂到论文条目下（只给重点 Top N 写，控制笔记量）
+                # 主题归类：归入对应主题子分类（与早路一致）。
+                # 新增条目必归类；exists/duplicate 若返回 itemKey 也补归类（弥补历史遗漏）。
+                # 归类失败只记日志，不影响入库结果。
+                new_key = (results[0].get("item") or {}).get("itemKey") if results else None
+                if _file_into_topic(new_key, p, topic_keys):
+                    result["topics"] += 1
+                # 「思路」作为子笔记挂到论文条目下（全部 keep 都写，保持全覆盖）
                 # 已在库中的（exists/duplicate）说明之前写过笔记，不重复写
                 if status == "imported" and (note_only_top is None or idx < note_only_top):
                     if note_fails >= NOTE_FAIL_LIMIT:
@@ -611,11 +1117,46 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
                     else:
                         note_fails += 1
             else:
-                result["failed"] += 1
-                log(f"    ✗ {ident} → {status}")
+                # add_by_identifier 解析失败（常见于中文期刊 DOI 未被 CrossRef 索引），
+                # 用候选已有题录信息 write_item 兜底建条目，避免"每天有新文献"落空。
+                fb_key = _zotero_write_fallback(p, target_key or collection_key)
+                if fb_key:
+                    result["ok"] += 1
+                    _pending_remove(pending, ident)  # 兜底成功，移出队列
+                    log(f"    ✓ {ident} → write_item 兜底成功（{fb_key}）")
+                    # 兜底入库的条目同样归入主题子分类
+                    if _file_into_topic(fb_key, p, topic_keys):
+                        result["topics"] += 1
+                    if note_only_top is None or idx < note_only_top:
+                        if note_fails >= NOTE_FAIL_LIMIT:
+                            log(f"    ⊘ 笔记环节已限流（连续 {note_fails} 次失败），跳过剩余笔记")
+                        elif _write_thought_note(fb_key, p):
+                            result["notes"] += 1
+                        else:
+                            note_fails += 1
+                else:
+                    result["failed"] += 1
+                    add_fails_streak += 1
+                    log(f"    ✗ {ident} → {status}（兜底也失败）")
+                    _pending_enqueue(pending, ident, p)
         except Exception as e:
             result["failed"] += 1
-            log(f"    ✗ {ident}: {str(e)[:80]}")
+            add_fails_streak += 1
+            # stderr 末 300 字常含真正的异常类型，前 300 字只有 traceback 头
+            err = str(e)
+            log(f"    ✗ {ident}: {err[:120]} … {err[-160:]}")
+            _pending_enqueue(pending, ident, p)
+        # 连续失败熔断：不再为每篇徒劳等 66s，剩余全部入队
+        if add_fails_streak >= ADD_FAIL_LIMIT:
+            remaining = top[idx + 1:]
+            for rp in remaining:
+                rid = _source_to_identifier(rp.get("source", ""))
+                if rid:
+                    result["failed"] += 1
+                    _pending_enqueue(pending, rid, rp)
+            log(f"    ⊘ 连续 {add_fails_streak} 篇入库失败，熔断：剩余 {len(remaining)} 篇入失败队列次日补入")
+            break
+    _pending_save(pending)
     return result
 
 
@@ -631,10 +1172,17 @@ def _write_thought_note(item_key: str | None, paper: dict) -> bool:
     if not j:
         return False
     today = datetime.datetime.now().strftime("%Y-%m-%d")
+    # 全文行：成功显示字符量，失败显示精确诊断（旧版只显示“未获取”）
+    _ft = paper.get("fulltext") or {}
+    _ft_line = (f"全文: ✓ {_ft.get('chars', 0)} 字符" if _ft.get("ok")
+                else f"全文: ✗ {_ft.get('error', '未获取')}")
+    if (paper.get("fulltext") or {}).get("is_metadata_only"):
+        _ft_line = (f"全文: ⚠ 元数据已归档 {_ft.get('chars', 0)} 字符")
+
     note = [
         f"# 评估思路 · {today}",
         "",
-        f"**判定**: {j.get('verdict', '?').upper()}（gemma3:4b 逐篇评估）",
+        f"**判定**: {j.get('verdict', '?').upper()}（{EVAL_MODEL_LABEL} 逐篇评估）",
         "",
         f"## 创新点",
         j.get("novelty", "—"),
@@ -650,7 +1198,7 @@ def _write_thought_note(item_key: str | None, paper: dict) -> bool:
         "",
         f"---",
         f"来源: daily_watch 定时任务（近 3 年滚动窗检索→逐篇评估→Top3 精选）",
-        f"全文: {(paper.get('fulltext') or {}).get('path', '未获取')}",
+        _ft_line,
     ]
     try:
         r = _mcp_call("write_note", {
@@ -669,6 +1217,83 @@ def _write_thought_note(item_key: str | None, paper: dict) -> bool:
     except Exception as e:
         log(f"    ⚠ 思路笔记异常: {str(e)[:80]}")
         return False
+
+
+def _zotero_write_fallback(paper: dict, collection_key: str | None) -> str | None:
+    """add_by_identifier 解析失败时，用候选已有题录信息直接建条目。
+
+    中文期刊 DOI 常未被 CrossRef/DataCite 索引，Zotero 的 add_by_identifier
+    解析会返回 counts.error（实测 5/9 篇中文 DOI 如此）。但候选本身带完整题录
+    （标题/作者/摘要/日期/DOI），可用 Zotero MCP 的 write_item + fields 建条目，
+    字段结构见插件 schema：fields 是 {title, abstractNote, date, DOI, publicationTitle}。
+
+    返回新建条目 itemKey，失败返回 None。字段名写错会静默产生 "No Title" 空条目，
+    故建后不做读回校验（避免误判），而是严格按 schema 构造 fields。
+    """
+    title = str(paper.get("title") or "").strip()
+    if not title:
+        return None
+    ident = _source_to_identifier(paper.get("source", "")) or ""
+    doi = ident.split(":", 1)[1].strip() if ident.lower().startswith("doi:") else ""
+    iso = ""
+    dates = paper.get("dates", "") or ""
+    marker = "updated "
+    idx = dates.find(marker)
+    if idx >= 0:
+        iso = dates[idx + len(marker):].strip().split(";")[0].strip()
+
+    fields = {"title": title}
+    abstract = str(paper.get("abstract") or "").strip()
+    if abstract and abstract != "（无摘要）":
+        fields["abstractNote"] = abstract
+    if doi:
+        fields["DOI"] = doi
+    if iso:
+        fields["date"] = iso
+    src = str(paper.get("source") or "").strip()
+    journal = paper.get("journal") or paper.get("publicationTitle")
+    if journal:
+        fields["publicationTitle"] = str(journal)
+
+    # 作者：候选 authors 可能是 "Zhang Y, Li X" 或中文姓名，用逗号拆
+    creators = []
+    authors_raw = str(paper.get("authors") or "").strip()
+    if authors_raw:
+        for name in authors_raw.split(",")[:10]:
+            name = name.strip()
+            if not name:
+                continue
+            parts = name.rsplit(" ", 1)
+            if len(parts) == 2 and len(parts[0]) <= 40:
+                creators.append({"creatorType": "author",
+                                 "firstName": parts[0].strip(), "lastName": parts[1].strip()})
+            else:
+                creators.append({"creatorType": "author", "name": name})
+
+    payload = {"action": "create", "itemType": "journalArticle",
+               "fields": fields, "tags": ["daily_watch", "PubScholar" if src else "文献雷达"]}
+    if creators:
+        payload["creators"] = creators
+    try:
+        r = _mcp_call("write_item", payload)
+        content = r.get("result", {}).get("content", [{}])
+        text = content[0].get("text", "{}") if content else "{}"
+        data = json.loads(text)
+        if not data.get("success"):
+            log(f"    ⚠ write_item 兜底失败: {str(data.get('error', '?'))[:80]}")
+            return None
+        item_key = (data.get("data") or {}).get("itemKey")
+        # 归入目标日期子分类
+        if item_key and collection_key:
+            try:
+                _mcp_call("add_items_to_collection", {
+                    "itemKeys": [item_key], "collectionKey": collection_key})
+            except Exception:
+                pass   # 分类失败不阻塞——条目已建成
+        return item_key
+    except Exception as e:
+        log(f"    ⚠ write_item 兜底异常: {str(e)[:80]}")
+        return None
 
 
 def _ensure_ollama() -> bool:
@@ -696,6 +1321,216 @@ def _ensure_ollama() -> bool:
     return False
 
 
+# Europe PMC 小球藻专项检索（开放 API，零 Key、真实日期、覆盖 MED/PMC 全文）
+# 补 firecrawl 的短板：firecrawl 的 created 字段异常（未来日期）、小球藻召回不足。
+# 只在 --europepmc + 增量模式启用，12:00 常规路不受影响。
+EPMC_QUERY = '(TITLE_ABS:"Chlorella" OR TITLE_ABS:"小球藻" OR TITLE_ABS:"Chlorella vulgaris")'
+EPMC_LIMIT = 10   # 每轮最多补 10 篇小球藻候选（近 N 天命中通常 < 10）
+
+
+# PubScholar（中科院公益学术平台）小球藻中文文献专项。
+# 无公开 API：检索接口需签名头且与浏览器会话绑定（裸 HTTP 直调实测 403），
+# 故用本机 Playwright 无头浏览器跑一次检索、拦截其响应拿 JSON（免登录、实测无验证码）。
+# 中文期刊 date 多为年份精度（如 "2026"），不能套用「近 N 天」过滤，故单独去重后追加。
+PUBSCHOLAR_URL = "https://pubscholar.cn/explore"
+PUBSCHOLAR_INPUT = 'input[placeholder="发现你感兴趣的内容..."]'
+PUBSCHOLAR_LIMIT = 10
+PUBSCHOLAR_KEYWORD = "小球藻"
+
+
+def _pub_date_to_iso(date_val, year_val) -> str:
+    """PubScholar 的 date 字段是 "2026" / "2026-09-10" / 空，统一成 YYYY-MM-DD。"""
+    import re
+    s = str(date_val or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    if re.fullmatch(r"\d{4}-\d{2}", s):
+        return s + "-01"
+    if re.fullmatch(r"\d{4}", s):
+        return s + "-01-01"
+    y = str(year_val or "").strip()
+    if re.fullmatch(r"\d{4}", y):
+        return y + "-01-01"
+    return ""
+
+
+def _pub_item_to_candidate(item: dict) -> dict | None:
+    """一条 PubScholar 记录 → 现有候选同结构 dict；无 DOI/标题者返回 None。
+
+    无 DOI 的条目无法被 Zotero add_by_identifier 入库（_source_to_identifier 只认
+    doi:/pmid:/pmcid:），故在此过滤掉，不浪费评估预算。
+    """
+    import re
+    doi = str(item.get("doi") or "").strip()
+    title = re.sub(r"<[^>]+>", "", str(item.get("title") or "")).strip()
+    if not doi or not title:
+        return None
+    abstract = re.sub(r"<[^>]+>", "", str(item.get("abstracts") or "")).strip()
+    iso = _pub_date_to_iso(item.get("date"), item.get("year"))
+    authors = item.get("authors") or item.get("author") or ""
+    if isinstance(authors, list):
+        authors = ", ".join(str(a) for a in authors)
+    return {
+        "title": title,
+        "source": f"doi:{doi}",
+        "authors": str(authors).strip(),
+        "dates": f"created {iso}; updated {iso}" if iso else "",
+        "abstract": abstract or "（无摘要）",
+        "_query": f"pubscholar:{item.get('id', doi)}",
+        "_source": "PubScholar",
+        "doi": doi,
+    }
+
+
+def run_pubscholar(keyword: str = PUBSCHOLAR_KEYWORD,
+                   limit: int = PUBSCHOLAR_LIMIT) -> dict:
+    """Playwright 无头检索 PubScholar，拦截响应拿 JSON，转候选。
+
+    返回 {"status", "candidates", "hit_count", "_candidates"}。失败/风控降级为空，
+    不影响主路。签名与会话绑定，故不复用、不做裸 HTTP 直调（实测 403）。
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as e:
+        log(f"  ✗ PubScholar 跳过：Playwright 不可用（{str(e)[:80]}）")
+        return {"status": "error", "candidates": 0, "hit_count": 0, "_candidates": []}
+
+    log(f"  ▸ PubScholar 小球藻中文专项：检索「{keyword}」，最多 {limit} 篇")
+    captured: list = []
+    captcha_seen = False
+
+    def _on_response(resp):
+        try:
+            rq = resp.request
+            if (rq.method == "POST" and rq.url.endswith("/articles")
+                    and keyword in (rq.post_data or "")):
+                captured.append(resp)
+        except Exception:
+            pass
+
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            ctx = browser.new_context()
+            page = ctx.new_page()
+            page.on("response", _on_response)
+            page.goto(PUBSCHOLAR_URL, wait_until="networkidle", timeout=60000)
+            page.wait_for_selector(PUBSCHOLAR_INPUT, timeout=15000)
+            box = page.locator(PUBSCHOLAR_INPUT).first
+            box.fill(keyword)
+            box.press("Enter")
+            page.wait_for_timeout(8000)
+            body = ""
+            try:
+                body = page.locator("body").inner_text()[:5000]
+            except Exception:
+                pass
+            captcha_seen = any(w in body for w in
+                               ("验证码", "captcha", "安全验证", "滑块", "访问频繁"))
+            data = None
+            for resp in captured:
+                try:
+                    d = resp.json()
+                    if isinstance(d, dict) and d.get("content"):
+                        data = d
+                        break
+                except Exception:
+                    continue
+            browser.close()
+    except Exception as e:
+        log(f"  ✗ PubScholar 浏览器检索失败（{type(e).__name__}: {str(e)[:80]}）")
+        return {"status": "error", "candidates": 0, "hit_count": 0, "_candidates": []}
+
+    if captcha_seen:
+        log("  ✗ PubScholar 触发风控验证码，本次跳过（不影响主路）")
+        return {"status": "captcha", "candidates": 0, "hit_count": 0, "_candidates": []}
+    if not data:
+        log("  ✗ PubScholar 未捕获到检索响应，本次跳过")
+        return {"status": "error", "candidates": 0, "hit_count": 0, "_candidates": []}
+
+    candidates = []
+    for item in data.get("content", [])[:limit]:
+        c = _pub_item_to_candidate(item)
+        if c:
+            candidates.append(c)
+    log(f"    PubScholar 命中 {data.get('total', len(candidates))} 篇，"
+        f"转入候选 {len(candidates)} 篇（有 DOI）")
+    return {"status": "ok", "candidates": len(candidates),
+            "hit_count": data.get("total", len(candidates)),
+            "_candidates": candidates}
+
+
+def run_europepmc_chlorella(days: int, limit: int = EPMC_LIMIT) -> dict:
+    """Europe PMC REST 检索近 N 天小球藻论文，转成与 firecrawl 候选同结构的 dict。
+
+    返回 {"status", "candidates", "hit_count", "_candidates"}。失败降级为空候选，
+    不阻塞主流程（firecrawl 那路照常跑）。source 优先 doi: 其次 pmid:，
+    与 _source_key/_source_to_identifier/_filter_incremental 完全兼容。
+    """
+    import urllib.request
+    import urllib.parse
+    today = datetime.date.today()
+    frm = today - datetime.timedelta(days=days)
+    query = f"{EPMC_QUERY} AND FIRST_PDATE:[{frm.isoformat()} TO {today.isoformat()}]"
+    url = ("https://www.ebi.ac.uk/europepmc/webservices/rest/search?"
+           + urllib.parse.urlencode({
+               "query": query, "format": "json", "pageSize": limit,
+               "sort": "FIRST_PDATE_D desc", "resultType": "core",
+           }))
+    log(f"  ▸ Europe PMC 小球藻专项：{frm.isoformat()} 至今，最多 {limit} 篇")
+    data = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except Exception as e:
+            log(f"    ↻ EPMC 请求失败（{type(e).__name__}），重试 {attempt + 1}/3")
+            if attempt < 2:
+                time.sleep(3)
+    if data is None:
+        log("  ✗ Europe PMC 检索失败，跳过专项补充（不影响 firecrawl 主路）")
+        return {"status": "error", "candidates": 0, "hit_count": 0,
+                "_candidates": []}
+
+    hits = data.get("resultList", {}).get("result", []) or []
+    candidates: list[dict] = []
+    for r in hits:
+        doi = (r.get("doi") or "").strip()
+        pmid = (r.get("pmid") or "").strip()
+        pmcid = (r.get("pmcid") or "").strip()
+        if doi:
+            source = f"doi:{doi}"
+        elif pmid:
+            source = f"pmid:{pmid}"
+        elif pmcid:
+            source = f"pmcid:{pmcid}"
+        else:
+            rid = (r.get("id") or "").strip()
+            if not rid:
+                continue
+            source = f"pmid:{rid}"
+        pubdate = (r.get("firstPublicationDate") or
+                   f"{r.get('pubYear', '')}-01-01").strip()
+        abstract = (r.get("abstractText") or "").strip() or "（无摘要）"
+        # 每篇独立 _query：避免 _eval_and_report 的「每查询取 EVAL_PER_KW 篇」
+        # 把整批小球藻候选砍到 3 篇；也让 _focus_first 能识别专项来源。
+        candidates.append({
+            "title": (r.get("title") or "").strip().rstrip("."),
+            "source": source,
+            "authors": (r.get("authorString") or "").strip(),
+            "dates": f"created {pubdate}; updated {pubdate}",
+            "abstract": abstract,
+            "_query": f"epmc:{r.get('id', pmid or source)}",
+            "_source": "EuropePMC",
+            "pmid": pmid, "pmcid": pmcid, "doi": doi,
+        })
+    log(f"    EPMC 命中 {data.get('hitCount', len(hits))} 篇，转入候选 {len(candidates)} 篇")
+    return {"status": "ok", "candidates": len(candidates),
+            "hit_count": data.get("hitCount", len(hits)),
+            "_candidates": candidates}
+
+
 def run_firebridge(keywords: list[str], size: int,
                    from_date: str | None = None,
                    sort: str = "date_desc") -> dict:
@@ -718,34 +1553,43 @@ def run_firebridge(keywords: list[str], size: int,
     for i in range(0, len(keywords), BATCH):
         batch = keywords[i:i + BATCH]
         log(f"  ▸ 批次 {i // BATCH + 1}：{len(batch)} 个关键词")
-        try:
-            proc = subprocess.run(
-                [str(VENV_PY), "firebridge.py", "search", *batch,
-                 "--limit", str(size), *extra],
-                cwd=str(LITERATURE / "scripts"),
-                capture_output=True, text=True, timeout=600, encoding="utf-8",
-            )
-            if proc.returncode == 0:
-                ok_batches += 1
-                # 反解本批写入的文件（save_markdown 幂等覆盖，文件名含首个关键词）
-                for line in proc.stdout.splitlines():
-                    if "已写入" in line:
-                        p = Path(line.split("已写入", 1)[1].strip())
-                        if p.is_file():
-                            # 文件名形如 firecrawl_search_<_ts>_<slug>.md，slug 即首个关键词
-                            stem = p.stem
-                            slug = stem.split("_", 3)[3] if stem.count("_") >= 3 else ""
-                            all_candidates += _parse_papers_from_file(p, query=slug)
-                log(f"    本批候选累计 {len(all_candidates)} 篇")
-            else:
-                failed_keywords += batch   # 本批全挂，关键词留待补跑
-                log(f"  ✗ 批次失败 rc={proc.returncode}: {proc.stderr.strip()[:200]}")
-        except subprocess.TimeoutExpired:
-            failed_keywords += batch
-            log(f"  ✗ 批次超时（10 分钟），关键词留待补跑: {' '.join(batch)}")
-        except Exception as e:
-            failed_keywords += batch
-            log(f"  ✗ 批次异常: {e}")
+        proc, last_err = None, ""
+        # 瞬时网络抖动（fetch failed）常见，失败 30s 后自动重试一次
+        for attempt in range(2):
+            try:
+                proc = subprocess.run(
+                    [str(VENV_PY), "firebridge.py", "search", *batch,
+                     "--limit", str(size), *extra],
+                    cwd=str(LITERATURE / "scripts"),
+                    capture_output=True, text=True, timeout=600, encoding="utf-8",
+                )
+                if proc.returncode == 0:
+                    break
+                last_err = f"rc={proc.returncode}: {proc.stderr.strip()[:200]}"
+            except subprocess.TimeoutExpired:
+                last_err = "批次超时（10 分钟）"
+                proc = None
+            except Exception as e:
+                last_err = str(e)[:200]
+                proc = None
+            if attempt == 0:
+                log(f"    ↻ 批次失败（{last_err[:80]}），30s 后重试一次")
+                time.sleep(30)
+        if proc is not None and proc.returncode == 0:
+            ok_batches += 1
+            # 反解本批写入的文件（save_markdown 幂等覆盖，文件名含首个关键词）
+            for line in proc.stdout.splitlines():
+                if "已写入" in line:
+                    p = Path(line.split("已写入", 1)[1].strip())
+                    if p.is_file():
+                        # 文件名形如 firecrawl_search_<_ts>_<slug>.md，slug 即首个关键词
+                        stem = p.stem
+                        slug = stem.split("_", 3)[3] if stem.count("_") >= 3 else ""
+                        all_candidates += _parse_papers_from_file(p, query=slug)
+            log(f"    本批候选累计 {len(all_candidates)} 篇")
+        else:
+            failed_keywords += batch   # 重试后仍挂，关键词留待补跑
+            log(f"  ✗ 批次失败 {last_err}（已重试）")
 
     return {"status": "ok" if ok_batches else "error",
             "candidates": len(all_candidates),
@@ -804,27 +1648,63 @@ def save_state(state: dict) -> None:
 
 
 def prune_old_logs() -> None:
-    """清理 30 天前的 daily_watch_*.log。
+    """P2-1 日志轮转：90 天前的日志移入回收站（可恢复）。
 
-    计划任务每天一份日志，不清理一年积 365 个小文件。只删本前缀，
-    不动 LOG_DIR 下其它任何文件。
+    - 覆盖 LOG_DIR 下所有 *.log / *.out（daily_watch / harvest / migrate / rebuild /
+      ingest / task_debug 等），不留空心目录；不动 missing_notes.json 等非日志数据。
+    - 走 Windows 回收站（SHFileOperationW + FOF_ALLOWUNDO），不永久删除，符合
+      「可恢复」偏好；单文件失败不阻塞主流程。
+    - 90 天窗口远大于日常排查需要，体量小（当前 <1MB），不会误删近期日志。
     """
-    import os as _os
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+            ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+            ("fFlags", wintypes.USHORT), ("fAnyOperationsAborted", wintypes.BOOL),
+            ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR),
+        ]
+
     try:
-        cutoff = time.time() - 30 * 86400
-        for f in LOG_DIR.glob("daily_watch_*.log"):
-            try:
-                if f.is_file() and f.stat().st_mtime < cutoff:
-                    f.unlink()
-            except OSError:
-                pass    # 单个文件删不掉不阻塞主流程
+        cutoff = time.time() - 90 * 86400
+        stale = [f for f in LOG_DIR.iterdir()
+                 if f.is_file() and f.suffix.lower() in (".log", ".out")
+                 and f.stat().st_mtime < cutoff]
+        if not stale:
+            log("  ♻ 日志轮转：无 90 天前日志")
+            return
+        # 双 NUL 结尾的宽字符串
+        pfrom = "\0".join(str(f) for f in stale) + "\0\0"
+        op = SHFILEOPSTRUCTW()
+        op.hwnd = None
+        op.wFunc = 3                       # FO_DELETE
+        op.pFrom = pfrom
+        op.pTo = None
+        op.fFlags = 0x40 | 0x10 | 0x04     # ALLOWUNDO | NOCONFIRMATION | SILENT
+        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        if rc == 0:
+            log(f"  ♻ 日志轮转：{len(stale)} 份 90 天前日志移入回收站（可恢复）")
+        else:
+            log(f"  ⚠ 日志轮转返回码 {rc}（{len(stale)} 份未处理，不阻塞）")
     except Exception as e:
-        log(f"  ⚠ 日志清理异常: {e}")
+        log(f"  ⚠ 日志轮转异常: {type(e).__name__}: {str(e)[:80]}")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只体检不检索")
+    ap.add_argument("--focus-chlorella", action="store_true",
+                    help="精选时优先小球藻 keep（仅影响 Top 全文与日报排序）")
+    ap.add_argument("--recent-days", type=int, default=0, metavar="N",
+                    help="增量检索：只取最近 N 天发表的论文（0=用 WINDOW_YEARS 近 3 年）")
+    ap.add_argument("--europepmc", action="store_true",
+                    help="增量模式下追加 Europe PMC 小球藻专项检索（开放 API，需配合 --recent-days）")
+    ap.add_argument("--pubscholar", action="store_true",
+                    help="追加 PubScholar 小球藻中文文献专项（Playwright 无头检索，需配合 --recent-days）")
+    ap.add_argument("--prefer-english", action="store_true",
+                    help="精选时英文文献优先于中文（仅影响 Top 全文与日报排序，中文仍照常入库）")
     args = ap.parse_args()
 
     log("=" * 50)
@@ -842,17 +1722,105 @@ def main() -> None:
             keywords = load_keywords()
             cfg = json.loads(RADAR_JSON.read_text(encoding="utf-8"))
             size = cfg.get("size_per_keyword", 4)
-            # 近 3 年滚动窗（如 2023-12-06 至今），下推 firecrawl 服务端
-            from_date = (datetime.datetime.now()
-                         - datetime.timedelta(days=365 * WINDOW_YEARS)).strftime("%Y-%m-%d")
-            log(f"  时间窗: {from_date} 至今（近 {WINDOW_YEARS} 年），排序 date_desc")
+            # 时间窗：增量模式取最近 N 天，否则近 WINDOW_YEARS 年滚动窗。
+            # 下推 firecrawl 服务端过滤；增量模式从源头避开已在库的老论文。
+            if args.recent_days > 0:
+                from_date = (datetime.datetime.now()
+                             - datetime.timedelta(days=args.recent_days)).strftime("%Y-%m-%d")
+                log(f"  时间窗: {from_date} 至今（增量：近 {args.recent_days} 天），排序 date_desc")
+            else:
+                from_date = (datetime.datetime.now()
+                             - datetime.timedelta(days=365 * WINDOW_YEARS)).strftime("%Y-%m-%d")
+                log(f"  时间窗: {from_date} 至今（近 {WINDOW_YEARS} 年），排序 date_desc")
 
             searched = run_firebridge(keywords, size, from_date=from_date)
             candidates = searched.pop("_candidates", [])
 
+            # 增量模式：本地按 updated 日期 + Zotero 前置去重，从源头保证新文献。
+            # firecrawl 的 created 字段异常（未来日期）、--from 下推不可靠，故本地过滤。
+            if args.recent_days > 0:
+                # Europe PMC 小球藻专项：开放 API、真实日期，补 firecrawl 召回不足。
+                # 只在显式 --europepmc 时追加；失败降级为空，不影响 firecrawl 主路。
+                if args.europepmc:
+                    epmc = run_europepmc_chlorella(args.recent_days)
+                    # 候选间去重：firecrawl 与 EPMC 可能捞到同一 DOI/PMID，
+                    # 只追加主路尚未覆盖的，避免重复评估与重复入库。
+                    seen = {k for p in candidates if (k := _source_key(p))}
+                    added = 0
+                    for p in epmc["_candidates"]:
+                        k = _source_key(p)
+                        if k and k in seen:
+                            continue
+                        if k:
+                            seen.add(k)
+                        candidates.append(p)
+                        added += 1
+                    searched["europepmc"] = {
+                        "status": epmc["status"],
+                        "hit_count": epmc["hit_count"],
+                        "candidates": epmc["candidates"],
+                        "added": added,
+                    }
+                    # 分母口径：把 EPMC 追加数计入候选总数，日志/看板才反映真实池大小
+                    searched["candidates"] += added
+
+                existing_ids = _zotero_existing_ids()
+                candidates, inc_stat = _filter_incremental(
+                    candidates, args.recent_days, existing_ids)
+                searched["incremental"] = inc_stat
+                log(f"  增量过滤：保留 {inc_stat['kept']} / {searched['candidates']} 篇"
+                    f"（窗口 {inc_stat['window_days']} 天"
+                    f"{'，已放宽' if inc_stat['relaxed'] else ''}，"
+                    f"Zotero 已在库剔除 {inc_stat['dropped_in_zotero']}）")
+
+                # PubScholar 小球藻中文专项：Playwright 无头检索，结果多为中文期刊。
+                # 中文论文 date 常只有年份精度，过不了「近 N 天」过滤，故在增量过滤
+                # 之后单独做 Zotero 去重再追加——只补新条目，不干扰上面的主路逻辑。
+                if args.pubscholar:
+                    pub = run_pubscholar()
+                    pub_added = 0
+                    seen_pub = {k for p in candidates if (k := _source_key(p))}
+                    for p in pub["_candidates"]:
+                        k = _source_key(p)
+                        if not k or k in seen_pub or k in existing_ids:
+                            continue
+                        seen_pub.add(k)
+                        candidates.append(p)
+                        pub_added += 1
+                    searched["pubscholar"] = {
+                        "status": pub["status"],
+                        "hit_count": pub["hit_count"],
+                        "candidates": pub["candidates"],
+                        "added": pub_added,
+                    }
+                    searched["candidates"] += pub_added
+                    log(f"  PubScholar 中文专项：命中 {pub['hit_count']}，"
+                        f"新增 {pub_added} 篇（去重后）")
+
+            # 候选全局去重（PMID/DOI/PMCID）：不同关键词批次可能捞到同一篇，
+            # 早于评估执行，避免重复评估、Top 重复、Zotero 重复入库。
+            candidates, dedup_stat = _dedup_candidates(candidates)
+            searched["dedup"] = dedup_stat
+            if dedup_stat["removed"]:
+                log(f"  ▸ 候选去重（PMID/DOI）：{dedup_stat['before']} → "
+                    f"{dedup_stat['after']} 篇，剔除 {dedup_stat['removed']} 篇重复"
+                    f"（{', '.join(d['dropped'] for d in dedup_stat['duplicates'][:5])}）")
+            else:
+                log(f"  ▸ 候选去重（PMID/DOI）：无重复，{len(candidates)} 篇")
+
+            # P2-4：候选定稿后导出标识，供 19:40 的 harvest 前置去重（当天有效）
+            _export_shared_seen_ids(candidates)
+
             # 思考型环节：逐篇评估 → 精选 → 日报
             state["search"] = searched
-            state["eval"] = _eval_and_report(candidates, top_limit=TOP_LIMIT)
+            if args.focus_chlorella:
+                log("  精选焦点：小球藻 keep 优先（不足时用其他 keep 补足）")
+            if args.prefer_english:
+                log("  精选焦点：英文文献优先于中文（中文仍照常评估入库，仅 Top 排序靠后）")
+            state["eval"] = _eval_and_report(
+                candidates, top_limit=TOP_LIMIT,
+                focus_chlorella=args.focus_chlorella,
+                prefer_english=args.prefer_english)
 
             # ingest：评估后才入库（评估过程可能已 warm Ollama）
             if candidates:
@@ -890,8 +1858,16 @@ def main() -> None:
     save_state(state)
     log(f"汇总：{state['summary']}")
     log("done")
-    # 退出码：健康异常或检索报错时非零，便于任务计划程序标记失败
-    rc = 0 if (h != "error" and s not in ("error",)) else 1
+    # 退出码：健康异常/检索报错=1；Zotero 入库有失败=2（静默失败不再被结果码 0 掩盖）
+    zr = e.get("zotero", {}) if isinstance(e, dict) else {}
+    if zr.get("failed", 0) > 0:
+        rc = 2
+    elif h != "error" and s not in ("error",):
+        rc = 0
+    else:
+        rc = 1
+    if rc == 2:
+        log(f"⚠ 退出码 2：Zotero 入库失败 {zr['failed']} 篇（已入失败队列，次日补入）")
     sys.exit(rc)
 
 
