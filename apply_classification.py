@@ -9,9 +9,12 @@ from pathlib import Path
 from collections import defaultdict
 from send2trash import send2trash
 
-LIB = Path(r"D:\OneDrive\Desktop\Workbuddy每日文献")
-REVIEW = Path(r"D:\科研工作台\tasks_state\quarantine_review_2026-12-21.json")
-LOG = Path(r"D:\科研工作台\tasks_state\classification_apply_2026-12-22.json")
+import workbench_paths as wp
+
+# 路径统一取自 workbench_paths（config.json meta.bases），不再硬编码
+LIB = wp.DEST_ROOT
+REVIEW = wp.STATE_DIR / "quarantine_review_2026-12-21.json"
+LOG = wp.STATE_DIR / "classification_apply_2026-12-22.json"
 ISO_TOP = LIB / "_隔离待核"
 
 ANCHORS = {
@@ -33,7 +36,9 @@ def classify(title, body=""):
     return "其他", ""
 
 def read_field(txt, name):
-    m = re.search(rf"^- {re.escape(name)}：\s*(.+)$", txt, re.M)
+    # [ \t] 而非 \s：\s 会越过换行，把空字段的「下一行」误读成字段值，
+    # 导致「主题方向为空」的卡片被当成已有方向、补字段阶段整段跳过
+    m = re.search(rf"^- {re.escape(name)}：[ \t]*(.+)$", txt, re.M)
     return m.group(1).strip() if m else ""
 
 def norm_title(t): return re.sub(r"[^a-z0-9]", "", t.lower())

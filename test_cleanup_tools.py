@@ -200,6 +200,11 @@ class TestApplyClassification(NoTrashMixin, unittest.TestCase):
         self.assertEqual(ac.read_field(txt, "年份"), "2024")
         self.assertEqual(ac.read_field(txt, "不存在"), "")
         self.assertEqual(ac.norm_title("A B-c!"), "abc")
+        # 回归：空字段不得把下一行误读成值（否则「补方向字段」阶段会整段跳过）
+        card = "# T\n- 主题方向：\n- 年份：2026\n"
+        self.assertEqual(ac.read_field(card, "主题方向"), "")
+        self.assertEqual(ac.read_field(card, "年份"), "2026")
+        self.assertEqual(ac.read_field("# T\n- 主题方向：   \n- 年份：2026\n", "主题方向"), "")
 
     def test_log_batch_batches_of_ten(self):
         calls = []
@@ -226,6 +231,25 @@ class TestApplyClassification(NoTrashMixin, unittest.TestCase):
         self.assertEqual(self.trash_bin, [], "干跑不得调用回收站")
         for key in ("A_去重", "B_移回", "F_清理"):
             self.assertIn(key, res)
+
+    def test_card_with_empty_topic_gets_direction_filled(self):
+        """回归：空字段被误读成「已有方向」时，这类卡片会被 D 阶段整段跳过。"""
+        (self.lib / "2026" / "生物制药").mkdir(parents=True)
+        target = self.lib / "2026" / "生物制药" / "2026-01-03 empty.md"
+        target.write_text("# Liposome drug delivery\n- 主题方向：\n- 年份：2026\n- DOI：10.1/e\n\n## 下载链接\n- x\n",
+                          encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            res = ac.dry_plan(apply=False)
+        # 夹具里 pass / off 两张卡也没写主题方向，加上新卡片共 3 篇
+        self.assertEqual(len(res["D_补方向字段"]), 3, out.getvalue()[-400:])
+        hit = [x for x in res["D_补方向字段"] if "2026-01-03 empty" in x]
+        self.assertEqual(len(hit), 1, "空方向卡片必须进入补字段清单")
+        self.assertIn("→ 生物制药", hit[0])
+        with contextlib.redirect_stdout(io.StringIO()):
+            ac.dry_plan(apply=True)
+        filled = [p for p in self.lib.rglob("2026-01-03 empty.md")]
+        self.assertEqual(len(filled), 1)
+        self.assertIn("- 主题方向：生物制药", filled[0].read_text(encoding="utf-8"))
 
     def test_apply_trashes_only_duplicate_and_off_topic(self):
         with contextlib.redirect_stdout(io.StringIO()):

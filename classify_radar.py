@@ -6,7 +6,9 @@ from pathlib import Path
 from collections import Counter, defaultdict
 from send2trash import send2trash
 
-SRC = Path(r"D:\软件_科研工具\Zotero\Zoterodates\zotero.sqlite")
+import workbench_paths as wp
+
+SRC = wp.ZOTERO_DATA / "zotero.sqlite"   # config.json meta.bases.zotero_sw → Zoterodates
 APPLY = "--apply" in sys.argv
 
 # 9 个细分方向 -> Zotero collectionID

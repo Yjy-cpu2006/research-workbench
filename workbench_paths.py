@@ -73,7 +73,8 @@ ZOTERO_EXPORT_PY = RADAR_DIR / "zotero_export.py"
 
 # Zotero
 ZOTERO_SW = _p("zotero_sw")
-ZOTERO_DATA = ZOTERO_SW / "Zoterodates" if ZOTERO_SW else Path(".")
+ZOTERO_DATA = ZOTERO_SW / "Zoterodates" if str(ZOTERO_SW) != "." else Path(".")
+ZOTERO_DB = ZOTERO_DATA / "zotero.sqlite"
 
 # 状态文件
 STATE_HARVEST = STATE_DIR / "harvest_state.json"

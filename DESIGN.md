@@ -143,33 +143,26 @@ daily_watch.py 是唯一入口，向上被 Windows 计划任务（12:00 触发�
   抛「已熔断」且 `subprocess.run` 总调用次数仍为 3（不再重试）；`main()` 开头复位
   后第三次调用恢复真实调用路径（断言 _MCP_DOWN 变回 False）。
 
-## 附：daily_watch.py 拆分方案（未执行，待确认）
+## 附：daily_watch.py 拆分方案
 
-`daily_watch.py` 现为 2548 行、61 个模块级函数，同时承担检索、去重、评估、入库、遥测。
-拆分的约束不在代码，在测试：`test_daily_watch.py` 直接依赖其中 40 个函数，并对 12 个名字
-做 `mock.patch.object(daily_watch, ...)`（`log`、`_mcp_call`、`_zotero_add`、`STATE_DIR`、
-`LOG_DIR`、`REPORT_DIR`、`_write_report`、`_ensure_ollama`、`run_pubscholar`、
-`FULLTEXT_BUDGET_S`、`VENV_PY`、`_ZOTERO_MCP_CALL`）。函数一旦搬去别的模块，它调用的
-这些名字就从新模块解析，测试打的补丁不再生效。
+`daily_watch.py` 同时承担检索、去重、评估、入库、遥测。拆分的约束不在代码，在测试：
+`test_daily_watch.py` 直接依赖其中 40 个函数，并对 `log`、`_mcp_call`、`_zotero_add`、
+`STATE_DIR`、`LOG_DIR`、`REPORT_DIR`、`_write_report`、`_ensure_ollama`、`run_pubscholar`、
+`FULLTEXT_BUDGET_S`、`VENV_PY`、`_ZOTERO_MCP_CALL` 等名字做 `mock.patch.object(daily_watch, ...)`。
+函数一旦搬去别的模块，它调用的这些名字就从新模块解析，测试打的补丁不再生效。
 
-实测（按函数调用闭包计算）：
+分三步，每步独立可回滚、全量测试绿才进下一步：
 
-| 类别 | 函数数 | 行数 | 说明 |
-|---|---|---|---|
-| 可安全外移 | 28 | 412 | 闭包内不含被 patch 的名字；`daily_watch` 保留同名导入，测试的 `dw.X()` 调用不受影响 |
-| 必须留下 | 33 | 1817 | 直接或间接依赖被 patch 的名字 |
-
-因此**不改测试只能减 18%**，达不到拆分目的。推荐分三步，每步独立可回滚、全量测试绿才进下一步：
-
-1. **纯函数层**（低风险）：外移上表 28 个函数到 `dw_lib.py`（标识归一、去重、日期解析、
-   失败队列读写、主题分类、遥测记录），`daily_watch` 用 `from dw_lib import *` 式的显式
-   名单回导。`save_state` 例外——它写 `STATE_DIR`，留下。
+1. **纯函数层**（已执行）：`dw_lib.py` 只收「入参给什么就算什么」的函数与常量——不读
+   `STATE_DIR`/`LOG_DIR`/`REPORT_DIR`、不走 `log`、不调 MCP/子进程/网络。边界判定看行为
+   而非调用图：`_source_to_identifier`（pmcid 反查发网络请求）、`_pending_load`
+   （读队列文件）、`_reset_mcp_breaker`（改熔断状态）虽不在被 patch 名字的闭包里，也留在
+   `daily_watch`。`daily_watch` 用显式名单原名回导，外部与测试仍用 `daily_watch._xxx`。
 2. **注入式日志与状态**（中风险，需同步改测试）：把 `log`、`STATE_DIR`、`LOG_DIR` 收进
    一个 `Runtime` 对象并在函数间显式传递，测试改为构造 `Runtime` 而不是 patch 模块属性。
-   这一步做完，Zotero 入库（`_zotero_*` 6 个函数）、检索（`run_*` 4 个）、评估与报告才能
-   各自成模块。
+   这一步做完，Zotero 入库（`_zotero_*`）、检索（`run_*`）、评估与报告才能各自成模块。
 3. **按职责成模块**：`dw_search.py` / `dw_zotero.py` / `dw_eval.py` / `dw_report.py`，
    `daily_watch.py` 只留 `main()` 与参数解析，目标 ≤ 500 行。
 
-重评信号：若近期还要持续给 `daily_watch` 加功能，先做第 1、2 步；若功能已稳定，仅做第 1 步
-即可，第 2、3 步的收益不足以抵消改 106 项测试的风险。
+重评信号：若近期还要持续给 `daily_watch` 加功能，再做第 2 步；若功能已稳定，停在第 1 步即可，
+第 2、3 步的收益不足以抵消改上百项测试的风险。

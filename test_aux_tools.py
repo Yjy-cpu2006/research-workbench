@@ -13,10 +13,40 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+import daily_watch
 import dep_health
+import dw_lib
 import link_check
 import migrate_zotero as mz
 import workbench_paths as wp
+
+
+class TestDwLib(unittest.TestCase):
+    """R5 拆分第一步：纯函数外移到 dw_lib，daily_watch 原名回导。"""
+
+    IO_MODULES = {"subprocess", "socket", "urllib", "requests", "httpx", "sqlite3", "shutil"}
+
+    def test_daily_watch_reexports_dw_lib_objects(self):
+        for name in vars(dw_lib):
+            if name.startswith("_") and not name.startswith("__") or name.isupper():
+                self.assertIs(getattr(daily_watch, name), getattr(dw_lib, name), name)
+
+    def test_dw_lib_imports_no_io_and_has_no_runtime_paths(self):
+        import ast
+        tree = ast.parse(Path(dw_lib.__file__).read_text(encoding="utf-8"))
+        mods = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                mods |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods.add(node.module.split(".")[0])
+        self.assertFalse(mods & self.IO_MODULES, mods & self.IO_MODULES)
+        # 按名字引用判定（文档字符串里提到这些名字不算依赖）
+        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        self.assertFalse(names & {"STATE_DIR", "LOG_DIR", "REPORT_DIR", "log",
+                                  "_mcp_call", "LOCK_FILE", "PENDING_ZOTERO"},
+                         names & {"STATE_DIR", "LOG_DIR", "REPORT_DIR", "log",
+                                  "_mcp_call", "LOCK_FILE", "PENDING_ZOTERO"})
 
 
 class TestWorkbenchPaths(unittest.TestCase):
@@ -246,3 +276,80 @@ class TestRefreshInventory(unittest.TestCase):
         # has_pdf 时卡片必须位于 ROOT 内：清单里的相对路径才有意义
         with self.assertRaises(ValueError):
             self.ri.build_download_links(Path(self.tmp.parent / "elsewhere" / "a.md"), "", "", "", "", True)
+
+
+def _tree(root):
+    return {str(p.relative_to(root)): p.read_bytes() for p in Path(root).rglob("*") if p.is_file()}
+
+
+class TestExportPendingOps(unittest.TestCase):
+    """export_pending_ops：只读导出待办清单。import 与 build() 都不得写任何文件。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="epo_test_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        lib = self.lib = self.tmp / "lib"
+        iso = lib / "_隔离待核"
+        for d in ("2026-01-01", "2026-01-02"):
+            (iso / d).mkdir(parents=True)
+        card = "# T\n- 标题：%s\n- 主题方向：%s\n- 年份：%s\n- DOI：10.1/x\n"
+        (iso / "2026-01-01" / "2026-01-01 pass.md").write_text(card % ("Pass <Paper>", "", "2026"), encoding="utf-8")
+        (iso / "2026-01-02" / "2026-01-01 pass.md").write_text(card % ("Pass <Paper>", "", "2026"), encoding="utf-8")
+        (iso / "2026-01-01" / "2026-01-01 off.md").write_text(card % ("Off Topic", "", "2026"), encoding="utf-8")
+        (lib / "2026" / "生物制药").mkdir(parents=True)
+        (lib / "2026" / "生物制药" / "2026 nopdf.md").write_text(card % ("No Pdf Here", "", "2026"), encoding="utf-8")
+        (lib / "2026" / "2027_bad.md").write_text(card % ("Bad Year", "生物学", "2027"), encoding="utf-8")
+        (lib / "待办_旧清单.md").write_text(card % ("Ignored", "", "2026"), encoding="utf-8")
+        (lib / "2026" / "生物制药" / "2026 withpdf.pdf").write_bytes(b"%PDF")
+        (lib / "2026" / "生物制药" / "2026 withpdf.md").write_text(card % ("Has Pdf", "生物学", "2026"), encoding="utf-8")
+        self.review = self.tmp / "review.json"
+        self.review.write_text(json.dumps([
+            {"file": "2026-01-01 pass.md", "new": "通过"},
+            {"file": "2026-01-01 off.md", "new": "明确跑题"},
+        ]), encoding="utf-8")
+
+    def test_import_has_no_side_effects(self):
+        import importlib
+        snapshot = _tree(self.tmp)
+        importlib.reload(__import__("export_pending_ops"))
+        self.assertEqual(_tree(self.tmp), snapshot)
+
+    def test_build_is_read_only_and_counts_are_right(self):
+        import export_pending_ops as epo
+        snapshot = _tree(self.tmp)
+        text, stats = epo.build(self.lib, self.review)
+        self.assertEqual(_tree(self.tmp), snapshot, "build() 不得写任何文件")
+        # no_topic：主题方向为空的 4 张（pass×2 / off / nopdf）——空字段不得把下一行误读成方向
+        # no_pdf：正文目录里没有同名 PDF 的 2 张（nopdf / 2027_bad）；withpdf 旁边有 PDF 不计
+        self.assertEqual(stats, {"cards": 6, "move_back": 1, "merge_iso": 3, "iso_dup": 1,
+                                 "no_topic": 4, "no_pdf": 2, "offtopic": 1, "bad_year": 1})
+        topics = {c["rel"]: c["topic"] for c in epo.scan_cards(self.lib)}
+        self.assertEqual(topics["2026\\生物制药\\2026 nopdf.md"], "", "空字段读出来必须是空串")
+        self.assertIn("Pass &lt;Paper&gt;", text, "标题里的 HTML 必须转义")
+        self.assertNotIn("Pass <Paper>", text)
+        self.assertNotIn("Ignored", text, "待办_ 前缀的旧清单不当作卡片")
+
+    def test_each_table_restarts_numbering_at_one(self):
+        import export_pending_ops as epo
+        text, _ = epo.build(self.lib, self.review)
+        for heading in ("① 移回正库", "② 合并隔离区", "③ 补齐方向字段", "④ 修正全文标记"):
+            i = text.index(heading)
+            first_row = text.index("<tr><td>", i)
+            self.assertEqual(text[first_row:first_row + 14], "<tr><td>1</td>", heading + " 应从 1 开始编号")
+
+    def test_missing_review_file_is_tolerated(self):
+        import export_pending_ops as epo
+        text, stats = epo.build(self.lib, self.tmp / "nope.json")
+        self.assertEqual((stats["move_back"], stats["offtopic"]), (0, 0))
+        self.assertIn("（无）", text)
+
+    def test_main_writes_only_the_report(self):
+        import export_pending_ops as epo
+        out = self.tmp / "out" / "report.html"
+        before = set(_tree(self.tmp))
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            rc = epo.main(["--lib", str(self.lib), "--review", str(self.review), "--out", str(out)])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.is_file())
+        self.assertEqual(set(_tree(self.tmp)) - before, {str(out.relative_to(self.tmp))}, "只新增报告一个文件")
+        self.assertIn("①移回 1", stdout.getvalue())

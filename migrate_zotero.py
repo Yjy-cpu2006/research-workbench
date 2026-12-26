@@ -10,9 +10,12 @@ from __future__ import annotations
 import html, json, re, shutil, sys
 from pathlib import Path
 
-INVENTORY = Path("D:/科研工作台/tasks_state/zotero_pdf_inventory.json")
-DEST_ROOT = Path("D:/OneDrive/Desktop/Workbuddy每日文献")
-LOG = Path("D:/StudyLab/literature/logs/migrate_zotero.log")
+import workbench_paths as wp
+
+# 路径统一取自 workbench_paths（config.json meta.bases），不再硬编码
+INVENTORY = wp.STATE_ZOTERO_INV
+DEST_ROOT = wp.DEST_ROOT
+LOG = wp.LOG_DIR / "migrate_zotero.log"
 
 _BLOCK = re.compile(r"</?(?:p|br|div|li|ul|ol|tr|td|th|h[1-6]|section|article|table)\b[^>]*>", re.I)
 
