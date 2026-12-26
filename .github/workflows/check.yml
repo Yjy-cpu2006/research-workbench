@@ -28,7 +28,7 @@ jobs:
           python -m unittest test_coverage -v
           python -m unittest test_paths -v
 
-      # 2026-12-27：以下 7 个模块此前不在 CI 里（44 项），恰好覆盖 P1 数据层与 harvest
+      # 2026-12-27：以下 8 个模块此前不在 CI 里（49 项），恰好覆盖 P1 数据层与 harvest
       - name: 数据层与采集套件（harvest / quality_gate / dw_*）
         run: |
           python -m unittest test_harvest_http -v
@@ -38,6 +38,7 @@ jobs:
           python -m unittest test_dw_prescreen -v
           python -m unittest test_dw_review -v
           python -m unittest test_dw_telemetry -v
+          python -m unittest test_contact_email -v
 
       - name: StudyLab 脚本套件（模块在仓库外，缺失则跳过）
         run: |
