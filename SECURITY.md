@@ -2,17 +2,26 @@
 
 ## 依赖漏洞扫描（Dependabot）
 
-本仓库是**纯 Python 标准库**项目（`unittest` / `http.server` / `sqlite3` 等），
-没有 `requirements.txt` / `pyproject.toml`，因此没有第三方依赖可供 Dependabot 扫描。
+本仓库的**核心**（`workbench` / `daily_watch` / `harvest` / `quality_gate`）只用 Python 标准库
+（`unittest` / `http.server` / `sqlite3` 等）。另有 2 个第三方依赖，仅被辅助脚本按需 import，
+缺失时对应功能降级、不影响主流程与 CI：
 
-已启用的等价措施：
+| 依赖 | 用途 | 引用位置 |
+|---|---|---|
+| `Send2Trash` | 删除走系统回收站 | `classify_radar.py`、`apply_classification.py` |
+| `playwright` | 依赖体检探针 | `dep_health.py::probe_playwright()` |
+
+版本锁定在 `requirements.txt`，Dependabot 可据此做版本与漏洞扫描。
+
+已启用的措施：
 - **GitHub vulnerability alerts**：仓库级漏洞提醒已开启（2026-12-07），
   GitHub 会主动通知已知漏洞与安全公告。
-- **CI 测试门禁**：`.github/workflows/check.yml` 在每次推送/PR 上跑
-  110 项单元测试 + `config.json` 合法性检查，回归会直接标红。
+- **CI 测试门禁**：`.github/workflows/check.yml` 在每次推送/PR 上跑 11 个测试模块
+  共 234 项单元测试（另有依赖仓库外 StudyLab 的 `test_lit_scripts` 35 项，检出时才跑）
+  + `config.json` 合法性检查，回归会直接标红。
 
-若后续引入第三方依赖（如 `defusedxml`），添加 `requirements.txt` 后
-Dependabot 会自动开始版本与漏洞扫描。
+> 2026-12-27 更正：本文此前写「纯标准库、无第三方依赖」与「110 项单元测试」，两处均与事实不符
+> （当时 `send2trash` / `playwright` 已在用，实际用例 274 项，其中 44 项未纳入 CI）。
 
 ## 分支保护
 

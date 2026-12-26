@@ -3,3 +3,12 @@ __pycache__/
 .state-*.tmp
 state.json
 tasks_state/
+
+# 本地备份与运行时目录（可自动重建，不入库；_backup* 同时匹配文件与目录）
+_backup*
+logs/
+.workbuddy/
+.pytest_cache/
+
+# 一次性评估/方案报告（过程产物，结论已进 README / DESIGN）
+定时任务*.html

@@ -1,0 +1,6 @@
+# 科研工作台的核心（workbench / daily_watch / harvest / quality_gate）只用标准库。
+# 以下两项仅被辅助脚本按需 import，缺失时对应功能降级，不影响主流程与 CI：
+#   send2trash  —— classify_radar.py / apply_classification.py（删除走系统回收站）
+#   playwright  —— dep_health.py 的 probe_playwright()（依赖体检探针）
+Send2Trash==2.2.0
+playwright==1.65.2
