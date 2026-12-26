@@ -29,6 +29,9 @@ OFFTOPIC_SIGNALS = [
     "covariate shift", "federated learning", "diffusion model", "text-to-image",
     "solid-state physics", "spin glass", "superconductor", "dark matter",
     "photonic crystal", "topological insulator", "semiconductor fabrication",
+    # 2026-12-25 P3-3：12-24 隔离回放中「仅泛化词放行」的强物理/天文信号
+    "relativistic", "cosmic-ray", "hadronic", "polaritonic",
+    "quantum master equation", "molecular beam epitaxy", "symplectic kernel",
     # AI/ML 方法类信号：这些词本身不表示学科跑题，但当文献主体是
     # 用 AI 做别的学科时需拦下（如"用 CNN 预测作物病害"）
     "convolutional neural network", "deep learning", "machine learning model",
@@ -66,6 +69,7 @@ TITLE_AI_PATTERNS = [
 TITLE_OFFTOPIC_DISCIPLINES = [
     "aviation", "aerospace", "aircraft", "aviation biofuel",
     "crop disease", "plant disease", "plant pathology", "citrus",
+    "phytoplasma", "grapevine",
     "alzheimer", "alzheimer's", "parkinson", "neurodegenerative",
     "insomnia", "schizophrenia", "depression disorder",
     "neuroprotection", "cognitive decline", "microbiome of human gut in patients",
@@ -127,7 +131,7 @@ SPECIFIC_ANCHORS = {
                   "secondary metabolite", "microbial fermentation", "bioprocess",
                   # 2026-12-21 补：发酵产物酶/菌株/耐药/抗菌肽——均为本方向核心对象
                   "nattokinase", "bacillus", "fermented", "antimicrobial peptide",
-                  "drug resistance", "bioreactor",
+                  "drug resistance", "bioreactor", "bioactive compound", "bioactive compounds",
                   "microbial community", "metagenomic", "fibrinolytic"],
     "生物制药": ["biopharmaceutical", "生物制药", "drug delivery", "药物递送",
              "pharmacokinetic", "pharmacodynamic", "药代", "antibody", "抗体",
@@ -137,15 +141,38 @@ SPECIFIC_ANCHORS = {
              # 2026-12-21 补：药物质量分析与工艺建模——CMC/工艺放大相关
              "rp-hplc", "hplc", "stability-indicating", "chromatographic",
              "method validation", "dosage form", "perfusion", "perfusion culture",
-             "process development", "exothermic", "reaction enthalp"],
+             "process development", "exothermic", "reaction enthalp",
+             # 2026-12-25 补：药物发现与药物分析机制词（回放 Q001/Q021 误伤修正）
+             # 注意：「drug discovery」是学科核心对象，但作为裸词做锚点过宽——
+             # 方法学论文常把它当枚举项列举（回放 Q036：生物 AI 基准榜单论文）。
+             # 因此它不进裸词表，改走标题级锚点（TITLE_ANCHOR_PHRASES）。
+             "mass spectrometry", "tandem mass spectrometry",
+             "metabolite identification", "structure elucidation",
+             "compound screening", "ligand binding affinity"],
     "生物学": ["molecular biology", "分子生物学", "gene regulation", "基因调控",
             "protein structure", "蛋白结构", "cell biology", "epigenetic",
-            "chromatin", "non-coding rna", "transcriptome", "signal transduction"],
+            "chromatin", "non-coding rna", "transcriptome", "signal transduction",
+            # 2026-12-25 补：细胞增殖/组织发育机制词（回放 Q023 误伤修正）
+            "cell proliferation", "hair follicle", "epidermis", "epidermal",
+            "hair cycle", "stem cell differentiation"],
 }
 
 
-def anchor_hits(text: str) -> list[str]:
-    """命中的领域特异性锚点词（跨方向汇总）。"""
+# 标题级锚点：只在标题里出现才算「切题证据」。
+# 「drug discovery」属药学学科核心对象，但它在摘要里常被当作枚举项列举
+# （如生物 AI 基准榜单论文罗列 "pathology and drug discovery"），
+# 裸词匹配会误放行方法学论文，因此限定为标题级信号。
+TITLE_ANCHOR_PHRASES = [
+    "drug discovery", "drug-discovery", "药物发现", "药物研发",
+    "drug repurposing", "virtual screening",
+]
+
+
+def anchor_hits(text: str, title: str = "") -> list[str]:
+    """命中的领域特异性锚点词（跨方向汇总）。
+
+    title —— 论文标题；标题级锚点（TITLE_ANCHOR_PHRASES）只在标题里匹配。
+    """
     t = (text or "").lower()
     out = []
     for words in SPECIFIC_ANCHORS.values():
@@ -153,6 +180,11 @@ def anchor_hits(text: str) -> list[str]:
             if w.lower() in t:
                 out.append(w)
                 break
+    tl = (title or "").lower()
+    for w in TITLE_ANCHOR_PHRASES:
+        if w.lower() in tl:
+            out.append(w)
+            break
     return out
 
 
@@ -204,7 +236,7 @@ def offtopic_hits(p: dict) -> list[str]:
     # （如「肠道菌群与帕金森」= 益生菌/gut microbiota 方向、「CHO 细胞培养 digital twin」
     # = 生物制药上游工艺），不应因标题里的学科词/AI 方法词被判明确跑题。
     # 与上文 AI_SIGNALS 的「弱信号只在未命中核心词时才否决」保持一致。
-    domain_anchors = anchor_hits(text)
+    domain_anchors = anchor_hits(text, title)
     # 教学/演示类（模拟数据、教学示例）即使出现领域词也不是研究文献，绝对否决
     hard_disc = [w for w in disc if w in ("educational", "teaching")]
     if hard_disc:
@@ -214,7 +246,17 @@ def offtopic_hits(p: dict) -> list[str]:
 
     # 标题级 AI 方法论文：标题主体是算法/模型
     # 同样应用锚点豁免：用 AI 做本方向研究（质谱小分子注释、生物工艺数字孪生）是合法方法。
+    # 2026-12-25 P3-3：若标题同时含本方向核心研究对象，视为「AI×本方向」交叉研究，
+    # 不判明确跑题（如「Machine Learning and Bioactive Compound Detection」）。
     if not domain_anchors:
+        bio_objects = ("bioactive compound", "natural product", "drug discovery",
+                       "fermentation", "bioprocess", "metabolite", "microbiome",
+                       "microalgae", "chlorella", "probiotic", "pharmacokinet",
+                       "drug delivery", "therapeutic", "protein structure",
+                       "cell culture", "biosynthesis", "antibiotic", "enzyme",
+                       "peptide", "vaccine", "antibody")
+        if any(w in title for w in bio_objects):
+            return []
         for pat in TITLE_AI_PATTERNS:
             if re.search(pat, title):
                 return [f"标题含AI方法:{pat}"]
@@ -337,7 +379,7 @@ def check(p: dict, queries: list[str], relevance_min: int = 3) -> tuple:
             return False, f"相关性明显不足（得分 {best:.2f} << {thresh:.2f}）"
 
     # ---- 第 3 层：领域特异性锚点（决定「核心」还是「边缘」）----
-    anchors = anchor_hits(text)
+    anchors = anchor_hits(text, title)
     has_anchor = bool(anchors)
 
     if not has_anchor:
@@ -419,15 +461,131 @@ def scan_archive(root: Path, relevance_min: int = 2) -> tuple[list[dict], int]:
     return bad, total
 
 
+def review_decision(card: Path, decision: str, *, apply: bool = False,
+                    ledger: Path | None = None) -> dict:
+    """记录人工复核决定（owner 证据），必要时把卡片移回建议目录。
+
+    decision: move_back（确认误判，移回年份/方向目录）| keep_quarantined（确认跑题）
+    默认 dry-run：只返回将要执行的操作，不移动文件、不写账本；--apply 才落盘。
+    """
+    import datetime as _dt
+    import json as _json
+    text = Path(card).read_text(encoding="utf-8", errors="replace")
+    title = text[2:].split("\n", 1)[0].strip() if text.startswith("# ") else Path(card).stem
+    kind = "边界待核" if "边界待核" in text[:400] else "明确跑题"
+    m = re.search(r"隔离（[^）]*）[：:]\s*(.+)", text)
+    reason = m.group(1).strip() if m else ""
+    mr = re.search(r"run_id[：:]\s*(\S+)", text)
+    run_id = mr.group(1) if mr else ""
+    ms = re.search(r"人工确认后可移回\s*(\S+?)\s*目录", text)
+    suggested = ms.group(1) if ms else ""
+    rec = {
+        "at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "provenance": "owner", "decision": decision, "kind": kind,
+        "reason": reason, "run_id": run_id, "title": title, "card": str(card),
+        "suggested_dir": suggested, "applied": False,
+    }
+    if apply:
+        ld = ledger or (_wp.STATE_DIR / "quarantine_review.jsonl")
+        ld.parent.mkdir(parents=True, exist_ok=True)
+        if decision == "move_back" and suggested:
+            import workbench_paths as _wp2
+            target_dir = _wp2.DEST_ROOT / suggested
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target = target_dir / Path(card).name
+            # 同一篇论文可能多天重复隔离（文件名相同）。直接 replace() 会覆盖
+            # 先前已移回的卡片——内容通常等价，但会丢失「曾被复核」的痕迹。
+            # 目标已存在时：内容一致则直接删除来源（视为已归档），不一致则
+            # 加来源日期后缀保留两份，绝不静默覆盖。
+            if target.exists():
+                try:
+                    same = target.read_text(encoding="utf-8").strip() == text.strip()
+                except OSError:
+                    same = False
+                if same:
+                    Path(card).unlink()
+                    rec["moved_to"] = str(target)
+                    rec["dedup"] = "目标已存在且内容一致，删除重复来源卡片"
+                else:
+                    stem, suf = Path(card).name, ""
+                    if stem.endswith(".md"):
+                        stem, suf = stem[:-3], ".md"
+                    stamp = Path(card).parent.name.replace("-", "")
+                    alt = target_dir / f"{stem}__{stamp}{suf}"
+                    Path(card).replace(alt)
+                    rec["moved_to"] = str(alt)
+                    rec["dedup"] = "目标已存在但内容不同，保留为带日期后缀的副本"
+            else:
+                Path(card).replace(target)
+                rec["moved_to"] = str(target)
+            rec["applied"] = True
+        # 账本写在移动之后：applied/dedup/moved_to 才是最终真实状态
+        with ld.open("a", encoding="utf-8") as f:
+            f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def propose_rules(ledger: Path, out: Path, min_count: int = 3) -> dict:
+    """从 owner 复核账本提取重复 ≥min_count 次的误判模式，生成候选规则供人确认。
+
+    只写 proposals，不自动修改任何词表或生产规则（reality-gated promotion）。
+    """
+    import collections
+    import json as _json
+    counts = collections.Counter()
+    samples = collections.defaultdict(list)
+    if ledger.exists():
+        for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                r = _json.loads(line)
+            except Exception:
+                continue
+            if r.get("provenance") != "owner" or r.get("decision") != "move_back":
+                continue
+            key = str(r.get("reason") or "").split("：")[0][:60]
+            if key:
+                counts[key] += 1
+                if len(samples[key]) < 5:
+                    samples[key].append(r.get("title", ""))
+    proposals = {k: {"count": v, "samples": samples[k]}
+                 for k, v in counts.items() if v >= min_count}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(_json.dumps({"min_count": min_count, "proposals": proposals},
+                               ensure_ascii=False, indent=2), encoding="utf-8")
+    return proposals
+
+
 if __name__ == "__main__":
     import argparse
     import json
+    import workbench_paths as _wp
     ap = argparse.ArgumentParser(description="文献质量复核关口")
     ap.add_argument("--scan-archive", action="store_true", help="批量复核已归档文献（只读）")
     ap.add_argument("--root", default="", help="文献库根目录（默认从 workbench_paths 取）")
     ap.add_argument("--apply", action="store_true", help="把复核不通过的移入 _隔离待核 目录")
     ap.add_argument("--relevance-min", type=int, default=2)
+    ap.add_argument("--record-review", metavar="CARD", help="记录单张隔离卡片的人工复核决定")
+    ap.add_argument("--decision", choices=["move_back", "keep_quarantined"],
+                    help="配合 --record-review 使用：移回正式目录 / 确认跑题")
+    ap.add_argument("--propose-rules", action="store_true", help="从复核账本生成候选规则（不自动改词表）")
     args = ap.parse_args()
+
+    if args.record_review:
+        if not args.decision:
+            print("错误：--record-review 需同时给 --decision")
+            sys.exit(1)
+        rec = review_decision(Path(args.record_review), args.decision, apply=args.apply)
+        print(json.dumps(rec, ensure_ascii=False, indent=2))
+        sys.exit(0)
+
+    if args.propose_rules:
+        ld = _wp.STATE_DIR / "quarantine_review.jsonl"
+        out = _wp.STATE_DIR / "rule_proposals.json"
+        p = propose_rules(ld, out)
+        print(f"候选规则 {len(p)} 条（需人工确认后才并入词表）→ {out}")
+        for k, v in p.items():
+            print(f"  ×{v['count']} {k}")
+        sys.exit(0)
 
     if not args.scan_archive:
         print("用法：quality_gate.py --scan-archive [--apply] [--root DIR]")

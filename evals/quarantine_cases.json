@@ -1,0 +1,700 @@
+{
+  "schema": "quarantine_cases/v1",
+  "note": "历史实跑隔离卡片的 baseline 快照（非人工金标准）；用于词表改动前后的差异审计，不自动判决对错。",
+  "collected_at": "2026-12-25T16:31:10",
+  "dates": [
+    "2026-12-24",
+    "2026-12-25"
+  ],
+  "count": 38,
+  "cases": [
+    {
+      "title": "A four-branch contrastive learning framework for metabolite identification from tandem mass spectra",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-18",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.30890v1",
+      "abstract": "Assigning chemical structures to metabolites measured by tandem mass spectrometry (MS/MS) is essential for drug discovery from natural samples, clinical biomarker identification, and the mapping of biochemical pathways. However, structure annotation remains difficult because a single molecular formula can correspond to hundreds of isomeric candidates, and fragmentation spectra provide only a partial view of the underlying molecule. Here we introduce QuadCoMS, a four-branch contrastive learning framework that aligns molecular and spectral representations within a shared 512-dimensional embedding space. Thanks to the joint alignment of four complementary representations and an inference-time asymmetric fusion mechanism, QuadCoMS outperforms prior retrieval methods on the standardized MassSpecGym formula-constrained benchmark, achieving Recall@1 of 25.9%, Recall@5 of 53.8%, and Recall@20 of 78.4% on the held-out test split. Furthermore, encoding spectra via a data-driven peak vocabulary rather than precursor-dependent subformulae eliminates the need for prior chemical formula annotations. Systematic analysis of the 512-dimensional latent space demonstrates that the cross-modal modalit",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q001",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_A four-branch contrastive learning framework for metabolite identification from tandem mas.md"
+      ]
+    },
+    {
+      "title": "A process engineering-oriented review of ex-situ biological methanation of biogas and syngas: From microbial pathways to pilot reactor technologies and demonstration plants",
+      "doi": "10.1016/j.cej.2026.184635",
+      "pmcid": "",
+      "date": "2026-12-17",
+      "source": "OpenAlex:Chemical Engineering Journal",
+      "topics": [
+        "微生物与生化药学"
+      ],
+      "url": "https://doi.org/10.1016/j.cej.2026.184635",
+      "abstract": "Biological methanation enables the upgrading of biogas and the conversion of syngas into methane-enriched gas for energy storage and integration within power-to-gas systems. This review provides a structured assessment of ex situ biological methanation, elucidating the fundamental principles governing its performance and scalability in biogas and syngas applications. It examines the metabolic pathways leading to methane production and clarifies their dependence on temperature, hydrogen availability, and carbon monoxide concentration. It evaluates how key operating parameters, such as feed gas composition, syngas quality index, pH control, trace metal availability, and inhibition phenomena, influence process stability and efficiency. Particular attention is given to gas-liquid mass transfer, a key limitation in biomethanation, by examining the main factors governing mass transfer performance and their implications for reactor design and scale-up. Reactor configurations, including continuous stirred-tank, bubble column, and trickle-bed reactors, are systematically analysed with respect to performance, mass transfer efficiency, and scalability. Trickle-bed reactors emerge as the most",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q002",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_A process engineering-oriented review of ex-situ biological methanation of biogas and syng.md"
+      ]
+    },
+    {
+      "title": "A relativistic origin of chirality",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.39542v1",
+      "abstract": "Chirality is a fundamental concept and plays a central role in physics, chemistry and biology. In crystals, chirality is commonly associated with the spatial arrangement of atoms or magnetic moments. Here we show that chirality can also have a relativistic origin. Spin--orbit coupling, a relativistic interaction with no intrinsic handedness, can induce electronic chirality in a collinear magnet whose crystal structure and spin configuration are both achiral. This seemingly counterintuitive phenomenon arises because spin--orbit coupling ties the spin orientation to the crystal lattice, thereby breaking the symmetries that would otherwise forbid chirality. We identify 27 collinear spin point groups that permit relativistic chirality and divide them into ten classes according to its dependence on angular and spin--orbit coupling. To quantify this effect, we introduce a new and easily computable quantity based on the spin magnetization density. Our first-principles calculations reveal intrinsic relativistic chirality in the collinear antiferromagnet CaFeO\\(_2\\) and show that rotating the magnetization can reverse the chirality in the ferromagnet PtMnSb. Both the emergence and reversal",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q003",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_A relativistic origin of chirality.md"
+      ]
+    },
+    {
+      "title": "A unified theory of vitality and intelligence across contexts and scales",
+      "doi": "10.48550/arxiv.2612.27666",
+      "pmcid": "",
+      "date": "2026-12-17",
+      "source": "OpenAlex:arXiv",
+      "topics": [
+        "合成生物学"
+      ],
+      "url": "https://doi.org/10.48550/arxiv.2612.27666",
+      "abstract": "The characterization of life and intelligence across levels of biological organization remains an open problem in theoretical biology, particularly for borderline cases and systems exhibiting distributed reproductive and adaptive mechanisms. This work introduces a unified theoretical framework in which life is characterized through the reproductive potential of a species within a given context, and intelligence through the mechanisms and strategies by which this potential is realized, maintained or enhanced. Based on three fundamental concepts (entity, species and context), the framework introduces the degree of vitality as a gradual, context-dependent characterization of reproductive potential. Reproduction is interpreted in a generalized sense, encompassing collective, externally mediated and distributed processes. Comparative examples involve biological organisms, collective systems and non-biological entities. The framework provides conceptual foundations for qualitative and ordinal comparisons of reproductive potential, its experimental investigation and subsequent quantitative formalization. Its substrate-independent character has implications for the recognition of unfamilia",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q004",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_A unified theory of vitality and intelligence across contexts and scales.md"
+      ]
+    },
+    {
+      "title": "Biomolecule-assisted CaP@ATP/ALN nanominerals drive coupled angiogenesis and osteogenesis for functional tendon-to-bone healing",
+      "doi": "10.1016/j.mtbio.2026.103957",
+      "pmcid": "",
+      "date": "2026-12-19",
+      "source": "OpenAlex:Materials Today Bio",
+      "topics": [
+        "其他"
+      ],
+      "url": "https://doi.org/10.1016/j.mtbio.2026.103957",
+      "abstract": "Tendon-to-bone healing (TBH) after rotator cuff repair (RCR) remains a major orthopaedic challenge due to insufficient coupling between angiogenesis and osteogenesis at the tendon-to-bone interface (TBI). To address this limitation, we developed a biomolecule-assisted calcium phosphate nanomineral synthesized without a separate polymeric carrier matrix from adenosine triphosphate and alendronate (CaP@ATP/ALN). For in vivo application, the nanominerals were locally delivered in a fibrin-sealant composite, which integrates angiogenic and osteogenic regulatory functions within a single material system. CaP@ATP/ALN nanominerals exhibited excellent biocompatibility and significantly enhanced osteogenic differentiation of bone marrow mesenchymal stem cells and angiogenic responses of endothelial cells in vitro . Transcriptomic and pharmacological analyses associated the osteogenic response with TGF-β-related signaling and supported ATP/P2-purinergic receptor-associated metabolic signaling and VEGFR2/ERK responses in endothelial cells. In a rat RCR model, the injectable CaP@ATP/ALN conformed to the decorticated bone trough and markedly improved TBI regeneration, characterized by enhanced",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q005",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Biomolecule-assisted CaP@ATP_ALN nanominerals drive coupled angiogenesis and osteogenesis .md"
+      ]
+    },
+    {
+      "title": "Chemical Biology Tools to Probe p53 PTMs and the Ubiquitin System",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-21",
+      "source": "OpenAlex:KOPS (University of Konstanz)",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://openalex.org/W7254037392",
+      "abstract": "Post-translational modifications (PTMs) are covalent chemical modifications of proteins that occur after protein synthesis and modulate their function, stability, and interactions. Despite their central role in cellular processes, the precise functions of many PTMs remain incompletely understood due to their complexity and interdependence. This dissertation focuses on developing methods to generate proteins with stable, site-specific PTM mimics and to study enzymatic activities within the ubiquitination cascade. The tumor suppressor p53 served as a model protein for establishing the PTMmimicking approaches. Site-specific incorporation of a non-cleavable acetylation mimic, ketolysine (KeK), was achieved via stop codon suppression (SCS) using engineered tRNA/synthetase pairs. Incorporation of KeK at lysine 120 and 164 in the DNA-binding domain of p53 produced variants resistant to deacetylation while preserving structure and interaction with specific partners. Functional assays revealed differences in transcriptional activity compared to both wildtype (WT) and acetylated p53, demonstrating the utility of stable mimics for dissecting PTM function. For monoubiquitination, sortylation w",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q006",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Chemical Biology Tools to Probe p53 PTMs and the Ubiquitin System.md",
+        "2026-12-25/1315/2026_Chemical Biology Tools to Probe p53 PTMs and the Ubiquitin System.md"
+      ]
+    },
+    {
+      "title": "Degradation mechanisms of annealed GaAsPBi films grown by molecular beam epitaxy",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.38212v1",
+      "abstract": "GaAsPBi is a novel semiconductor that can broaden the bandgap range of III-V compounds, but its growth on GaAs(001) by molecular beam epitaxy is complicated by the presence of Bi. To avoid the nucleation of Bi droplets, the growth temperature must be low (<400°C), resulting in GaAsPBi films with poor photoluminescent yields. It is shown here that while post-growth annealing of GaAsPBi improves its optical quality, the GaAsPBi surface and the underlying GaAsPBi/GaAs interface undergo structural and chemical changes that limit the usefulness of annealing. Using synchrotron radiation-based spectromicroscopy, morphological and chemical changes on the surface are followed in situ, allowing the temperature limit to be estimated at ~510°C. Beyond this, the GaAsPBi film degrades, first by the nucleation of interfacial dislocations at ~520°C, then by the desorption of surface oxides at ~580°C, and by congruent sublimation of the film itself at ~670°C. The damages are spatially correlated and inhomogeneous, with areas above the dislocations being the preferential damage sites. These in situ observed events provide critical insights to the mechanisms and chronology of surface and interfacial",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q007",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Degradation mechanisms of annealed GaAsPBi films grown by molecular beam epitaxy.md"
+      ]
+    },
+    {
+      "title": "Enhanced Fluorescence using 2D hBN-Photonic Crystals for Single-Molecule Detection",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.39614v1",
+      "abstract": "Single-molecule fluorescence imaging is a powerful approach to investigate molecular interactions and dynamics at the individual molecule level. Nanometer-scale localization precision and tracking typically demand high photon budgets, which can be increased through engineered light-matter interactions in photonic nanostructures. Here, we demonstrate a hybrid photonic platform that integrates a photonic crystal (PhC) with a hexagonal boron nitride (hBN) overlayer to achieve fluorescence enhancements of individual biomolecules in aqueous buffer. In this hybrid nanostructure, the PhC concentrates the excitation field, while the hBN overlayer provides an ultraflat, non-fluorescent and non-quenching surface to which DNA molecules readily adsorb without losing their lateral mobility. Using a combination of rigorous coupled-wave analysis (RCWA) simulations and single-molecule fluorescence imaging, we demonstrate fluorescence enhancements of 3-6-fold, and up to 10-fold on individual flakes, for ATTO647N-labeled single-stranded DNA compared to the bare silicon nitride substrates without PhC. The platform enables highly parallel, large-area studies of single-molecule nanodynamics with enhanc",
+      "baseline_kind": "明确跑题",
+      "baseline_reason": "命中跑题学科信号：photonic crystal",
+      "id": "Q008",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Enhanced Fluorescence using 2D hBN-Photonic Crystals for Single-Molecule Detection.md"
+      ]
+    },
+    {
+      "title": "Exploring lncRNA-mRNA interactions in endometrial tissue to elucidate the molecular mechanisms of polycystic ovary syndrome using network biology",
+      "doi": "10.5935/1518-0557.20260129",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "OpenAlex:JBRA",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://doi.org/10.5935/1518-0557.20260129",
+      "abstract": "OBJECTIVE: Polycystic ovary syndrome (PCOS) is a prevalent and complex endocrine disorder characterized by heterogeneous clinical manifestations that affect women throughout their reproductive years. Globally, PCOS affects approximately 6%-10% of women of reproductive age and is associated with infertility, adverse pregnancy outcomes, and endometrial cancer. This study aimed to elucidate the molecular mechanisms underlying PCOS by predicting interactions between messenger RNAs (mRNAs) and long noncoding RNAs (lncRNAs) in endometrial tissue from patients with PCOS. METHODS: We analyzed mRNA and lncRNA expression profiles in endometrial tissue from ovulatory controls and patients with PCOS using publicly available expression data. lncRNA-mRNA interaction networks were analyzed using Cytoscape software. RESULTS: We identified 166 differentially expressed lncRNAs (DE-lncRNAs) and 173 differentially expressed mRNAs (DE-mRNAs) in endometrial tissue from patients with PCOS, with an overall trend toward upregulation. cytoHubba analysis identified TNFSF11, FOS, CXCR4, NR4A1, FOSB, EGR1, SIK1, ATF3, and ZFP36 as hub genes. These genes were primarily associated with pathways related to parath",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q009",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Exploring lncRNA-mRNA interactions in endometrial tissue to elucidate the molecular mechan.md"
+      ]
+    },
+    {
+      "title": "Flavescence dorée in grapevine: an integrated view of phytoplasma biology, epidemiology and host–vector interactions",
+      "doi": "10.3389/fpls.2026.2036997",
+      "pmcid": "",
+      "date": "2026-12-21",
+      "source": "OpenAlex:Frontiers in Plant Science",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://doi.org/10.3389/fpls.2026.2036997",
+      "abstract": "Flavescence dorée (FD) is one of the most destructive quarantine diseases of grapevine in Europe, caused by FD phytoplasma and transmitted primarily by the leafhopper Scaphoideus titanus. Despite decades of research and mandatory control measures, FD continues to expand in European viticultural regions, reflecting the complexity of its multi-host, multi-vector and landscape-dependent epidemiology. This review synthesizes current knowledge on the FD pathosystem, integrating advances in phytoplasma taxonomy and genomics, molecular diagnosis and multilocus typing, vector biology, alternative plant reservoirs, and grapevine physiological and molecular responses. Particular attention is given to the mechanisms underlying susceptibility, tolerance and recovery, and to how host responses interact with phytoplasma genotype, vector compatibility and infection pressure. Recent progress in quantitative real-time polymerase chain reaction (qPCR), loop-mediated isothermal amplification (LAMP), digital polymerase chain reaction (digital PCR), sensing technologies, epidemiological modeling and landscape-scale surveillance is discussed in relation to current regulatory frameworks and management st",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q010",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Flavescence dorée in grapevine_ an integrated view of phytoplasma biology, epidemiology an.md"
+      ]
+    },
+    {
+      "title": "Fourth-order quantum master equation for ab initio relaxation of metastable molecular spins",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.39471v1",
+      "abstract": "Predicting the relaxation and decoherence dynamics of molecular spins is crucial for their application in quantum technologies. While standard rate models effectively capture population decay, tracking quantum coherence during multi-phonon processes requires higher-order open quantum system formulations. Here, we present a time-convolutionless fourth-order (TCL4) quantum master equation implemented via a Padé expansion of the bath correlation functions. This approach reduces traditionally intractable multi-dimensional integrals to efficient tensor contractions, enabling the first ab initio TCL4 simulation of a realistic multi-level molecular spin coupled to thousands of vibrational modes. Our model recovers the competition between one- and two-phonon spin dynamics without ad hoc regularisations, and predicts ground-state dephasing rates that are substantially slower and exhibit a different temperature dependence than previous estimates based on extensions of Fermi's golden rule. Furthermore, we demonstrate that population-coherence mixing occurs exclusively on ultrafast timescales, rigorously justifying the use of population-only models for the metastable dynamics of single-molecul",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q011",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Fourth-order quantum master equation for ab initio relaxation of metastable molecular spin.md"
+      ]
+    },
+    {
+      "title": "FOXC1 function is crucial for neural crest-derived pericytes from the early stage in brain vascular formation.",
+      "doi": "10.1111/joa.70296",
+      "pmcid": "PMC13894048",
+      "date": "2026-12-21",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43224906",
+      "abstract": "Vascular network in the central nervous system (CNS) is formed by penetration of angiogenic sprouts from perineural vascular plexus (PNVP) after neural tube closure. We previously demonstrated that formation of tangled vascular structure in intraneural vascular plexus (INVP) with excessive accumulation of type IV collagen (COL IV) was associated with vessel permeability in Foxc1ch/ch mouse fetuses. Interestingly, the abnormal vasculature was found in the forebrain, but not in the midbrain or hindbrain. The expression of MMP-9, a major degenerative enzyme for COL IV, was high in vessels in cranial mesenchyme and downregulated after the angiogenic sprout entered neuroepithelium in Foxc1+/+. The downregulation was not observed in the Foxc1ch/ch telencephalon; MMP-9 high expression in the Foxc1ch/ch was observed in both endothelial cells (ECs) and accompanying pericytes (PCs). We confirmed that FOXC1 was present in both ECs and PCs of whole brain. In P0-Cre; CAG-CAT-EGFP neural crest reporter mice, GFP fluorescence was observed in the forebrain. These findings suggest that Foxc1 function in neural crest-derived PCs is indispensable for establishment of proper INVP through regulation of",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q012",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_FOXC1 function is crucial for neural crest-derived pericytes from the early stage in brain.md"
+      ]
+    },
+    {
+      "title": "From dysbiosis to carcinogenesis: microbial metabolite-driven reprogramming of innate immune sensing in colitis-associated colorectal cancer",
+      "doi": "10.3389/fimmu.2026.1971120",
+      "pmcid": "",
+      "date": "2026-12-21",
+      "source": "OpenAlex:Frontiers in Immunology",
+      "topics": [
+        "微生物与生化药学"
+      ],
+      "url": "https://doi.org/10.3389/fimmu.2026.1971120",
+      "abstract": "Colitis-associated colorectal cancer (CAC) is the most serious malignant complication of inflammatory bowel disease (IBD). Relative to sporadic colorectal cancer, it is more aggressive, arises at an earlier age, and carries a worse prognosis, and it follows a distinct “inflammation–dysplasia–carcinoma” pathway. Accumulating evidence indicates that dysbiosis-driven reshaping of the metabolite landscape is a key link connecting chronic inflammation to carcinogenesis; however, how these metabolites may contribute to CAC through the reprogramming of innate immune sensors has not been systematically addressed. Focusing on CAC as a distinct disease entity, this review follows the axis of “dysbiosis → metabolite-landscape reshaping → innate immune-signal reprogramming” and systematically delineates the differential regulation of pattern-recognition receptors (PRRs)—chiefly Toll-like receptors (TLRs) and NOD-like receptors (NLRs)—by microbiota-derived metabolites. On this basis, we propose, as an integrative working hypothesis, that CAC may be characterized by a decoupled configuration of “ligand reduction with signal amplification,” a systemic collapse of protective counter-regulation, an",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q013",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_From dysbiosis to carcinogenesis_ microbial metabolite-driven reprogramming of innate immu.md"
+      ]
+    },
+    {
+      "title": "From synergistic mechanisms to rational design: Advancing next-generation synthetic microbial communities for pesticide bioremediation",
+      "doi": "10.1016/j.envres.2026.126396",
+      "pmcid": "",
+      "date": "2026-12-19",
+      "source": "OpenAlex:Environmental Research",
+      "topics": [
+        "微生物与生化药学"
+      ],
+      "url": "https://doi.org/10.1016/j.envres.2026.126396",
+      "abstract": "",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q014",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_From synergistic mechanisms to rational design_ Advancing next-generation synthetic microb.md"
+      ]
+    },
+    {
+      "title": "Gasdermin D: Molecular Mechanisms, Biological Functions, Diseases, and Therapeutic Targets",
+      "doi": "",
+      "pmcid": "PMC13897469",
+      "date": "2026-12-23",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/PMC13897469",
+      "abstract": "",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q015",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Gasdermin D_ Molecular Mechanisms, Biological Functions, Diseases, and Therapeutic Targets.md",
+        "2026-12-25/1300/2026_Gasdermin D_ Molecular Mechanisms, Biological Functions, Diseases, and Therapeutic Targets.md",
+        "2026-12-25/1315/2026_Gasdermin D_ Molecular Mechanisms, Biological Functions, Diseases, and Therapeutic Targets.md"
+      ]
+    },
+    {
+      "title": "Graph Diffusion Generates Biological Pathways Supported by Independent Transcriptomic Evidence",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-22",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.36060v1",
+      "abstract": "Curated metabolic reconstructions encode established biochemical knowledge but remain incomplete. We develop a graph diffusion framework that generates biological pathway candidates by jointly modeling genes, enzymes and metabolites as well as their interaction connectivity. Using human and Escherichia coli metabolic reconstructions, we test the capability of 3 competing diffusion models as well as a VAE baseline to construct pathways consistent with transcriptomic co-expression and perturbation evidence. The generated pathways recover biologically coherent entity groups: subsystem purity and gene co-expression are comparable to held-out subgraphs, while proposed links exhibit 1.6 to 2.3 fold enrichment for propagated co-expression relative to matched random non-edges. Read in context, the same denoiser recovers hidden reactions beyond a degree-based baseline (AUC 0.76) and proposes ranked repairs, mostly missing transport or localisation steps, for 42 dead-end metabolites of Human-GEM. These results establish a computational route to prioritising pathway hypotheses while identifying biochemical wiring.",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q016",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Graph Diffusion Generates Biological Pathways Supported by Independent Transcriptomic Evid.md"
+      ]
+    },
+    {
+      "title": "Hadronic cosmic-ray interactions in molecular clouds: gamma-ray, neutrino, and secondary particle fluxes from a full six-species nuclear composition",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.39735v1",
+      "abstract": "We present a Geant4 Monte Carlo simulation of cosmic-ray (CR) hadronic interactions in a spherical molecular cloud (${\\sim}5400\\,M_\\odot$, 13 concentric shells, $r^{-1.2}$ density profile) using six primary species (p, He, C, O, Si, Fe) drawn from GalProp-HelMod local interstellar spectra from 1 GeV/nuc to 1 PeV/nuc, where pion production and nuclear spallation dominate the secondary output. We compute, for the first time within this framework, radial energy deposition profiles, per-layer secondary production rates, and differential fluxes of all emerging stable secondaries for the full nuclear CR composition. Energy deposition scales as $Z^2$, with the secondary cascade supplying ${\\geq}92$% of the deposited energy in the dense core for all species. Alpha particles produce the highest integrated gamma-ray flux (0.125 cm$^{-2}$ s$^{-1}$ sr$^{-1}$ above 100 MeV), followed by protons ($6.71\\times10^{-2}$ cm$^{-2}$ s$^{-1}$ sr$^{-1}$); together they account for ${\\approx}96$% of the total emerging gamma-ray and neutrino fluxes. A robust composition diagnostic emerges in the neutrino sector: the $ν_e/\\barν_e$ ratio above 100 MeV decreases from ${\\approx}6.4$ for protons, driven by the",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q017",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Hadronic cosmic-ray interactions in molecular clouds_ gamma-ray, neutrino, and secondary p.md"
+      ]
+    },
+    {
+      "title": "Higher-order interactions enable emergent coexistence in microbial communities",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "微生物与生化药学"
+      ],
+      "url": "https://arxiv.org/abs/2612.38584v1",
+      "abstract": "Understanding how microbial biodiversity is maintained is a fundamental challenge in ecology. Although species that exclude one another in pairwise competition can nevertheless persist in multispecies communities, the mechanisms underlying such emergent coexistence remain poorly understood. Here, we show that detoxification-mediated higher-order interactions (HOIs) can sustain multispecies coexistence even when all pairwise competitions result in competitive exclusion. In our model, a third consumer degrades inhibitory toxins, fundamentally reshaping competitive interactions within a strictly transitive hierarchy. Strong HOIs give rise to stable coexistence through a saddle-node bifurcation and further promote persistent population oscillations through a Hopf bifurcation. Our model quantitatively illustrates the rank-abundance curves observed in terrestrial and marine microbial communities. These findings reveal how HOIs facilitate biodiversity beyond the constraints imposed by pairwise competition and provide a mechanistic explanation for the emergence and maintenance of biodiversity in complex microbial communities.",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q018",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Higher-order interactions enable emergent coexistence in microbial communities.md"
+      ]
+    },
+    {
+      "title": "Integrated network pharmacology and transcriptomic meta-analysis identifies Alternaria alternata metabolites and host targets relevant to HIV latency.",
+      "doi": "10.1371/journal.pcbi.1015034",
+      "pmcid": "",
+      "date": "2026-12-22",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43227204",
+      "abstract": "BackgroundPersistent latent HIV reservoirs constitute a major obstacle to viral eradication, despite advances in HIV treatment. Current latency reversal agents (LRAs) exhibit limited potency and safety, underscoring the need to identify novel compounds capable of targeting latency with improved efficacy. Endophytic fungi, such as Alternaria alternata, produce structurally diverse metabolites shaped by ecological adaptation, representing a promising yet underexplored source of bioactive molecules. Integrating computational approaches provides a cost-effective framework for predicting bioactivity, uncovering mechanisms, and guiding experimental validation.ObjectiveThis study employed an integrative computational framework combining network pharmacology, molecular docking, cross-dataset transcriptomic analysis and multi-model intersection analysis to systematically identify, map and prioritize metabolites and host targets potentially relevant to HIV latency.MethodsTwenty-seven Gas Chromatography-Mass Spectrometry (GC-MS)-identified metabolites were filtered for drug-likeness using the SwissADME platform. Latency-associated host targets were extracted from GeneCards and overlapping tar",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q019",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Integrated network pharmacology and transcriptomic meta-analysis identifies Alternaria alt.md"
+      ]
+    },
+    {
+      "title": "Machine Learning and Bioactive Compound Detection: A Current Insight",
+      "doi": "10.1002/fft2.70402",
+      "pmcid": "",
+      "date": "2026-12-21",
+      "source": "OpenAlex:Food Frontiers",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://doi.org/10.1002/fft2.70402",
+      "abstract": "The identification of bioactive compounds is crucial in various areas, including drug discovery, nutraceutical development, and food science. These compounds are traditionally identified by time‐consuming, expensive, and resource‐intensive methods. In recent years, machine learning has become a promising complementary method that could enhance the efficiency of bioactive compound screening and prediction, provided that high‐quality datasets and suitable validation methods are used. Furthermore, the use of machine learning in combination with bioinformatics, cheminformatics, and high‐throughput screening is discussed to illustrate the interdisciplinary aspects of these developments. This review examines the application of machine learning to the discovery of bioactive compounds, highlighting its ability to utilize vast amounts of data, computational models, and algorithms to aid in the discovery process. Supervised and unsupervised learning, deep learning, and neural networks are discussed in the context of their use in compound classification, prediction of biological activities, and structure–activity modeling. Challenges such as data quality, algorithm transparency, class imbalan",
+      "baseline_kind": "明确跑题",
+      "baseline_reason": "命中跑题学科信号：标题含AI方法:machine learning",
+      "id": "Q020",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Machine Learning and Bioactive Compound Detection_ A Current Insight.md"
+      ]
+    },
+    {
+      "title": "Multiparameter Persistent Topological Laplacians for Drug Discovery",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.39413v1",
+      "abstract": "Drug discovery benefits from computational methods that connect molecular structure with target binding, biological activity, and safety-related properties to support compound screening and prioritization. Topological methods have demonstrated utility for these tasks. However, many existing approaches rely on single-parameter filtrations, which impose a single ordering on the data and can limit the joint exploration of complementary molecular attributes. We develop a multiparameter persistent topological Laplacian (MPTL) framework that integrates complementary attributes through a multiparameter filtration to construct molecular fingerprints. These fingerprints combine harmonic information with non-harmonic spectral summaries and can be paired with conventional machine learning models. We evaluate MPTL on protein--ligand binding-affinity prediction using CASF-2007, CASF-2013, and CASF-2016 and on molecular classification tasks relevant to drug discovery using six Open Graph Benchmark (OGB) datasets. MPTL achieves Pearson correlations of 0.826, 0.788, and 0.834 on the three CASF benchmarks, respectively. Among the selected external baselines, it achieves the highest mean ROC-AUC on",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q021",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Multiparameter Persistent Topological Laplacians for Drug Discovery.md"
+      ]
+    },
+    {
+      "title": "NAD boosting by CD38 inhibition drives reversal of a pathological vicious cycle of intracrine activity and inflammation in eyelid meibomian gland involution.",
+      "doi": "10.7554/elife.110696",
+      "pmcid": "PMC13895759",
+      "date": "2026-12-22",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43226184",
+      "abstract": "Vicious cycles - reciprocal cause-and-effect loops that progressively intensify dysfunction - are implicated in many diseases. Here, we examined whether 'intracrine' steroidogenesis, a tissue-local mode of hormone production, participates in a pathological vicious cycle in eyelid meibomian gland atrophy associated with meibomian gland dysfunction (MGD), the most common cause of evaporative dry eye disease, with incidence increasing with age. We show that loss of meibomian intracrine androgen production triggers inflammatory remodeling of the eyelid tarsal plate. Conversely, inflammation suppresses nicotinamide adenine dinucleotide (NAD)-dependent 3β-hydroxysteroid dehydrogenase activity in the meibomian gland, thereby further weakening intracrine steroidogenesis. Mechanistically, we identified inflammation-associated accumulation of the NAD-degrading enzyme CD38 as a key downregulator for the NAD-dependent intracrine activity. Accordingly, pharmacological inhibition of CD38 (using 78c) in aged mice restores meibomian cellular NAD levels, rescues intracrine activity, suppresses inflammatory signatures, and promotes recovery of gland size. Thus, our data suggest that boosting NAD ava",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q022",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_NAD boosting by CD38 inhibition drives reversal of a pathological vicious cycle of intracr.md"
+      ]
+    },
+    {
+      "title": "NBL1 suppresses the proliferation of epidermal and dermal cells during the hair cycle.",
+      "doi": "10.1002/ame2.70313",
+      "pmcid": "PMC13897055",
+      "date": "2026-12-23",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43229784",
+      "abstract": "BackgroundDuring the mouse hair cycle, the dermis and epidermis undergo synchronous growth, with the thickness of the dermis matching the length of the hair follicles. However, the molecular factors that coordinate this synchronous proliferation remain unexplored.MethodsIn this study, we used RNA-seq to profile secretory protein expression in mouse skin cells at different growth phases, and revealed that NBL1, a small secretory protein, was expressed at low levels during the growth phase and at high levels during the resting phase. Data analysis and RNA FISH (fluorescence in situ hybridization) demonstrated that NBL1 was highly expressed in non-proliferative cells, such as hair follicle stem cells and dermal papilla cells. NBL1 inhibited the proliferation of both epidermal and dermal cells in vitro, and suppressed hair growth in vivo. Interestingly, NBL1 lacking the signal peptide retained secretory capacity and exhibited comparable biological activity, indicating an unconventional secretory mechanism.ResultsNBL1 positively regulates BMP7 and NDRG4 at the transcriptional level, and these two factors similarly suppress proliferation of epidermal and dermal cells.ConclusionsOur findi",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q023",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_NBL1 suppresses the proliferation of epidermal and dermal cells during the hair cycle.md"
+      ]
+    },
+    {
+      "title": "Protein kinase CK2 (casein kinase-2): structure, mechanism of action, biology, diseases and therapeutic targets.",
+      "doi": "10.1186/s43556-026-00705-z",
+      "pmcid": "PMC13893915",
+      "date": "2026-12-21",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43222164",
+      "abstract": "Casein kinase 2 (CK2) is a constitutively active, ubiquitously expressed serine/threonine kinase that regulates diverse physiological and pathological processes. Unlike conventional kinases, CK2 lacks activation-loop phosphorylation and second-messenger control, and its activity is governed by subunit composition, substrate availability, post-translational modifications, and subcellular localization. These features enable CK2 to phosphorylate hundreds of substrates that control the cell cycle, survival, transcription, metabolism, and DNA repair. Drawing on more than seven decades of research, this review integrates the historical evolution, structure, enzymatic mechanism, and context-dependent regulation of CK2 with its roles in cellular physiology and human disease. Particular attention is paid to the contribution of CK2 to cancer hallmarks, including proliferation, apoptosis evasion, metabolic reprogramming, invasion, angiogenesis, genome instability, and tumor immune escape through suppression of natural killer (NK)- and T-cell-mediated antitumor immunity, as well as to its emerging roles in infectious, inflammatory, cardiovascular, metabolic and neurological disorders, includin",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q024",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Protein kinase CK2 (casein kinase-2)_ structure, mechanism of action, biology, diseases an.md"
+      ]
+    },
+    {
+      "title": "Sex divergent responses to microglial depletion suggest distinct regulatory dependencies in the aged brain.",
+      "doi": "10.1038/s42003-026-11494-0",
+      "pmcid": "",
+      "date": "2026-12-22",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43228857",
+      "abstract": "Microglia are essential for brain homeostasis, yet their roles in the aged brain remain poorly defined. Using microRNA (miRNA) profiling, cellular-resolution spatial transcriptomics, and bulk proteomics in 21-month-old mice, we characterize sex-dimorphic responses to microglial depletion via CSF1R inhibition (PLX5622 treatment). Here we show that miRNAs enriched in microglia and other myeloid cells, notably miR-146a-5p and miR-223-3p, were downregulated across different brain regions in both sexes. Transcriptional responses were sex dimorphic: females showed predominantly cell-type-specific downregulation, while males showed bidirectional changes including upregulation of Lzts3, Shank3, and Fgfbp1 alongside downregulation of Ang. Proteomic changes were larger in males than in females: males exhibited 268 differentially expressed proteins (DEPs) versus 2 in females. Male DEPs had opposing directional shifts in synaptic vesicle proteins (upregulated) and mitochondrial ATP synthesis machinery (downregulated). These data describe sex-dimorphic molecular consequences of microglial loss in the aged brain and identify candidate transcript- and protein-level mechanisms warranting further i",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q025",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Sex divergent responses to microglial depletion suggest distinct regulatory dependencies i.md"
+      ]
+    },
+    {
+      "title": "Spaceflight microgravity promotes naïve pluripotency signatures alongside YAP and TEAD4 activation in 3D hiPSC cultures.",
+      "doi": "10.1038/s42003-026-11429-9",
+      "pmcid": "PMC13896279",
+      "date": "2026-12-22",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43228866",
+      "abstract": "Microgravity alters cellular states, but how human pluripotent stem cells respond to real spaceflight remains unclear. Here, we culture human induced pluripotent stem cells in a 3D hydrogel system aboard the Chinese Space Station and characterize their morphological and molecular adaptations under microgravity. Spaceflight cells form smaller, denser, and more spherical aggregates with altered nuclear-cytoplasmic organization. Transcriptomic and protein analyses reveal enhanced pluripotency-associated features and a shift toward a naïve-associated transcriptional program while retaining mixed naïve and primed characteristics. Microgravity-associated changes include altered glycolysis and oxidative-phosphorylation-associated signatures and activation of the YAP/TEAD4-associated mechanotransduction axis. Ground-based simulated microgravity using human embryonic stem cells reproduces key phenotypes, and YAP/TEAD inhibition attenuates pluripotency-associated responses. These findings indicate that real microgravity promotes coordinated structural and transcriptional remodeling of human pluripotent stem cells and identifies YAP-TEAD signaling as a potential regulator of microgravity-indu",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q026",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Spaceflight microgravity promotes naïve pluripotency signatures alongside YAP and TEAD4 ac.md"
+      ]
+    },
+    {
+      "title": "Spatiotemporal Integration of Transmembrane Translocation and Intracellular Processing Drives Dynamic Behaviors in Programmable Artificial Cells.",
+      "doi": "10.1021/acsnano.6c18381",
+      "pmcid": "",
+      "date": "2026-12-24",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43235539",
+      "abstract": "A key feature of living cells is their capacity to execute dynamic behaviors that emerge from sophisticated signal processing across lipid bilayer membranes. Reconstituting such complex behaviors in synthetic cells remains exceptionally challenging due to the demanded precise spatiotemporal integration of transmembrane signaling and downstream processing. We report transmembrane signaling in which a cholesterol-modified single-stranded DNA receptor transduces specific DNA signals across the lipid bilayers of a synthetic cell. The transmitted DNA signal is anchored at the inner membrane and amplified into homogeneous vesicular responses by enzyme-free DNA reactions. Implementation of orthogonal circuits and Boolean gates demonstrates the functional scalability of this amplification strategy. Additionally, we spatiotemporally control DNA transmembrane signaling through strand displacement reactions, achieving temporal regulation including switching between different activation rates and competitive activation of multiple signals, as well as spatial translocation of the signal from the membrane to the internal solution phase. The spatial regulation of signals is further combined with",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q027",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Spatiotemporal Integration of Transmembrane Translocation and Intracellular Processing Dri.md"
+      ]
+    },
+    {
+      "title": "Supervised Calibration of Microbiome Network Scores with Partial Experimental Measurements",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-17",
+      "source": "arXiv",
+      "topics": [
+        "微生物与生化药学"
+      ],
+      "url": "https://arxiv.org/abs/2612.27901v1",
+      "abstract": "Co-occurrence network interaction labels are extremely difficult to obtain due to its vast costs. Typically, biologists would have to study say two organisms under controlled experimental conditions to obtain their interaction. This limitation has motivated extensive research into algorithms for inferring microbial networks from abundance data. With most of these algorithms being entirely unsupervised (due to lack of ground-truth labels) and using simulated data or network consistency to validate the accuracy of their inferred network. These present a great challenge as to whether their inferred network corresponds to the real experimental interaction labels. We propose LENS, Label-Enriched Network Scores, as a partial measurement procedure to help improve the accuracy of networks inferred especially in the rare case of existence of some ground truth labelled data. LENS begins with the equal mean of score percentiles from some existing algorithms (PLNNetwork, Poisson neighborhood selection, and SparCC) and updates this reference through centred ridge logistic regression, with pair abundance features entering only when supported by the labels. We evaluated the procedure with stratif",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q028",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Supervised Calibration of Microbiome Network Scores with Partial Experimental Measurements.md"
+      ]
+    },
+    {
+      "title": "Symplectic Kernel Polynomial Method for Large Polaritonic Systems",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-23",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.39368v1",
+      "abstract": "Simulating molecular disorder and multimode light-matter coupling often requires large polaritonic models for which direct symplectic diagonalization is computationally prohibitive. In this work, we introduce the Symplectic Kernel Polynomial Method (Symp-KPM) to efficiently compute spectral observables, such as projected local densities of states (LDOSs) and generalized participation ratios (GPRs), for large quadratic bosonic systems. By combining Symp-KPM with the nonuniform fast Fourier transform, we achieve quasi-linear computational cost and linear memory scaling at fixed spectral resolution. We demonstrate this scalability by computing LDOSs and GPRs for 600,000 vibrational modes coupled to approximately 600,000 photonic modes in 35 minutes on two NVIDIA A100 GPUs. Applied to an equimolar mixture of $\\mathrm{W(CO)}_6$ and $\\mathrm{W}({}^{13}\\mathrm{CO})_6$ in a multimode Fabry--Pérot cavity, Symp-KPM resolves the lower-, middle-, and upper-polariton bands and reveals how microcavity tuning controls their spectral extent while energetic disorder drives localization near the bare vibrational resonances. These developments enable efficient spectral and delocalization analyses of",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q029",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_Symplectic Kernel Polynomial Method for Large Polaritonic Systems.md"
+      ]
+    },
+    {
+      "title": "The Drosophila melanogaster Model in Disease : Immune regulation and the central nervous system",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-18",
+      "source": "OpenAlex:Tampere University Institutional Repository (Tampere University)",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://openalex.org/W7252955334",
+      "abstract": "The fruit fly Drosophila melanogaster, as a model for animal biology, has been central over the last 120 years in the investigation of fundamental processes in development, immunology, and neuroscience and behavior, among other areas. This is due to its relative simplicity, ease of use and maintenance, and, of importance, the relevance of Drosophila findings to human biology. D. melanogaster shares key molecular and cellular pathways with mammals, ensuring that this model remains relevant. The innate immune system is powerful in its ability to clear pathogens, including viruses, bacteria, and parasites, from the body. In mammals such as ourselves, it acts as a first line of defense against infection, and as a coordinator for the adaptive immune system. Insects are, however, fully reliant on the innate immune system, with no adaptive immunity in the sense of the mammalian adaptive immune system. This makes D. melanogaster a suitable model for studying innate processes and regulation, without having to take adaptive immune processes into account. Key immune intracellular signaling pathways (the Nf-κB pathways and the JAK/STAT pathway, for example) have been described in detail in D.",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q030",
+      "origins": [
+        "_隔离待核/2026-12-24/2026_The Drosophila melanogaster Model in Disease _ Immune regulation and the central nervous s.md",
+        "2026-12-25/1315/2026_The Drosophila melanogaster Model in Disease _ Immune regulation and the central nervous s.md"
+      ]
+    },
+    {
+      "title": "Three Decades of Associative Motor Learning Research Through mGluR1: Genetic Dissection of Molecular Mechanisms.",
+      "doi": "10.1177/10738584261515689",
+      "pmcid": "",
+      "date": "2026-12-24",
+      "source": "EuropePMC:PMC",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://europepmc.org/article/MED/43237456",
+      "abstract": "Eyeblink conditioning (EBC) links cerebellar molecular and cellular mechanisms to associative motor learning. We trace 3 decades of metabotropic glutamate receptor type 1 (mGluR1) research, examining how increasingly selective experiments transformed our understanding of cerebellar memory. In the first EBC study using gene-knockout mice, Susumu Tonegawa's group linked mGluR1 deficiency to impaired parallel fiber-Purkinje cell (PC) long-term depression (LTD) and EBC, raising expectations of a direct molecular explanation of learning. Global knockout established a requirement for mGluR1 without resolving cellular or developmental contributions. PC-specific rescue identified a critical cellular contribution, while reversible regulation distinguished memory formation from the initial expression of an established conditioned response (CR). Signaling manipulations and receptor substitution further refined these interpretations. We examine this trajectory alongside challenges to a simple LTD-memory correspondence and evidence for cerebellar nuclear plasticity. Nuclear perineuronal net studies complement this history by linking extracellular regulation to acquisition and subsequent retenti",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q031",
+      "origins": [
+        "2026-12-25/1300/2026_Three Decades of Associative Motor Learning Research Through mGluR1_ Genetic Dissection of.md"
+      ]
+    },
+    {
+      "title": "Bioenergy Systems Biology Enabled by Artificial Intelligence: From Parameter Prediction to Closed‐Loop Experimentation",
+      "doi": "10.1111/gcbb.70214",
+      "pmcid": "",
+      "date": "2026-12-22",
+      "source": "OpenAlex:GCB Bioenergy",
+      "topics": [
+        "合成生物学"
+      ],
+      "url": "https://doi.org/10.1111/gcbb.70214",
+      "abstract": "Artificial intelligence (AI) and machine learning (ML) are increasingly applied across systems biology, addressing bottlenecks in data curation, modeling, experimental design, and microbiome engineering. A central application is facilitating the reconstruction and parameterization of genome‐scale metabolic models (GEMs), which link genotypes with phenotypes and serve as templates for proteome‐allocation extensions, including enzyme‐constrained models, metabolism and macromolecular expression models, resource balance analysis frameworks, and microbial community modeling. These tools require genome‐scale kinetic parameters, including enzyme turnover numbers and expression‐related parameters. However, measured values exist for only a small fraction of enzymes, and are especially scarce for non‐model organisms and microbial communities. Sequence‐ and structure‐based ML models now estimate kinetic constants and substrate specificity, broadening the applicability of these frameworks to bioenergy and biomanufacturing organisms. Emerging foundation models trained on large biological datasets provide reusable representations of microbial growth dynamics and metabolic state that can forecast",
+      "baseline_kind": "明确跑题",
+      "baseline_reason": "命中跑题学科信号：foundation models",
+      "id": "Q032",
+      "origins": [
+        "2026-12-25/1315/2026_Bioenergy Systems Biology Enabled by Artificial Intelligence_ From Parameter Prediction to.md"
+      ]
+    },
+    {
+      "title": "Chiral brightness enhancement of circularly polarized luminescence by silicon metasurfaces",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-24",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.40140v1",
+      "abstract": "Reliable discrimination of molecular chirality is essential in biochemistry and pharmaceutical analysis, yet conventional chiroptical absorption methods suffer from low sensitivity, limiting their use to large molecular volumes and concentrations. Circularly polarized luminescence offers a potentially more sensitive route, but suffers from weak signals and low polarization contrast. Here, we show that achiral silicon metasurfaces can enhance the detected chiral brightness of chiral europium complexes: judiciously designed structures yield a 5.5-fold increase for chiral molecules in thin films, whereas others increase the emission intensity while strongly suppressing the dissymmetry factor. We measure circularly polarized luminescence with a full-Stokes polarimetric microscope with dual photoelastic modulators and polarization waveform analysis using time-tagged single-photon detection. This approach identifies linear-polarization artifacts stemming from metasurface imperfections. Polarization-resolved back-focal-plane imaging reveals that the highest chiral brightness is achieved by directing emission into a narrow angular cone, avoiding the strong extrinsic circular polarization i",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q033",
+      "origins": [
+        "2026-12-25/1315/2026_Chiral brightness enhancement of circularly polarized luminescence by silicon metasurfaces.md"
+      ]
+    },
+    {
+      "title": "Do LLMs Open Negotiations Like Humans? Opening Behavior, Anchoring, and Debiasing",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-24",
+      "source": "arXiv",
+      "topics": [
+        "其他"
+      ],
+      "url": "https://arxiv.org/abs/2612.40817v1",
+      "abstract": "Large language models (LLMs) exhibit anchoring-like effects in negotiation, but do they open negotiations as humans do? And how do reasoning and anchoring warnings affect their behavior? We replicate and extend three published human negotiation experiments using eight LLMs, comprising 10,080 individual-decision runs and 8,640 autonomous negotiations. We examine how LLMs initiate negotiations, respond to opening offers and counteroffers, and make subsequent concessions. We compare these behaviors with human benchmarks and investigate the effects of reasoning configurations and explicit anchoring warnings. LLMs reproduce several established patterns of human negotiation behavior, including relationships between opening offers, counteroffers, and final agreements. Yet their opening behavior differs substantially. When instructed to make a first offer, LLMs often adopt more ambitious positions than humans, whereas in conversational negotiations they frequently avoid naming a price. Anchoring warnings are associated with more ambitious opening offers in car negotiations but weaker relationships between opening offers and final agreements in pharmaceutical-plant negotiations. These findi",
+      "baseline_kind": "明确跑题",
+      "baseline_reason": "命中跑题学科信号：标题含AI方法:llm",
+      "id": "Q034",
+      "origins": [
+        "2026-12-25/1315/2026_Do LLMs Open Negotiations Like Humans_ Opening Behavior, Anchoring, and Debiasing.md"
+      ]
+    },
+    {
+      "title": "Engineering Life within Hydrogels: A Material−Process−Structure−Performance Framework for Microbial Engineered Living Materials",
+      "doi": "10.1021/acsabm.6c01657",
+      "pmcid": "",
+      "date": "2026-12-22",
+      "source": "OpenAlex:ACS Applied Bio Materials",
+      "topics": [
+        "微生物与生化药学"
+      ],
+      "url": "https://doi.org/10.1021/acsabm.6c01657",
+      "abstract": "Hydrogel-based microbial engineered living materials (ELMs) are an emerging class of adaptive materials that integrate living microorganisms with hydrated polymer networks to create systems capable of sensing, growth, self-healing, biomineralization, bioproduction, environmental remediation, and bioenergy generation. Rapid advances in microbial engineering, hydrogel materials, and additive manufacturing have greatly expanded the capabilities of microbial ELMs. However, current studies remain highly fragmented, with limited efforts to integrate material selection, fabrication, scaffold architecture, and functional performance into a unified engineering framework. This review presents hydrogel-based microbial ELMs from a materials science and engineering perspective using a material-process-structure-performance (MPSP) framework. We first summarize the living microorganisms and nonliving materials that constitute microbial ELMs, including encapsulation matrices, structural reinforcements, and functional additives. We then review the major fabrication strategies, including molding, direct ink writing, inkjet printing, and vat photopolymerization, highlighting their relationships with",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q035",
+      "origins": [
+        "2026-12-25/1315/2026_Engineering Life within Hydrogels_ A Material−Process−Structure−Performance Framework for .md"
+      ]
+    },
+    {
+      "title": "Experimental design and scoring shape model rankings across biological AI benchmarks",
+      "doi": "",
+      "pmcid": "",
+      "date": "2026-12-24",
+      "source": "arXiv",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://arxiv.org/abs/2612.40659v1",
+      "abstract": "Leaderboards guide the choice of AI models in biology, yet the reliability of their rankings has not been examined across the field. We treat biological benchmarks as experimental designs, whose tasks are few, related and different in kind, and analyze 16 configurations of six benchmarks spanning protein fitness and structure, single-cell analysis, genomics, pathology and drug discovery, with about 530 entrants and 840 tasks. No single best model could be identified in 12 of the 16 configurations, and rankings were less reliable for new kinds of task than for new experiments of the kinds already included. To compare sources of uncertainty in one unit, we rebuilt each leaderboard under alternative samples of experiments and scoring choices. Experimental design and scoring protocol reordered the leading models by similar amounts, and together changed a median of 16% of leading pairs. These changes fell mainly on differences that the benchmark had not resolved: resolved pairs were reversed in 4% of rebuilds on average, against 32% for unresolved pairs, and the new leader came from the original confidence set in a median of 99% of rebuilds. The same analysis shows which experiments are",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q036",
+      "origins": [
+        "2026-12-25/1315/2026_Experimental design and scoring shape model rankings across biological AI benchmarks.md"
+      ]
+    },
+    {
+      "title": "Genome-wide identification and molecular evolution of B3 genes with a focus on abiotic stress-responsive regulation in rice",
+      "doi": "10.3389/fgene.2026.2051139",
+      "pmcid": "",
+      "date": "2026-12-24",
+      "source": "OpenAlex:Frontiers in Genetics",
+      "topics": [
+        "生物学"
+      ],
+      "url": "https://doi.org/10.3389/fgene.2026.2051139",
+      "abstract": "The B3 transcription factor family regulates plant growth, development and stress responses, making it valuable for rice biology and crop improvement. Genome-wide bioinformatic analyses identified 85 OsB3 proteins containing the conserved B3 domain; sequence-based classification, phylogenetic and comparative analyses, gene-structure and motif examinations, promoter cis-element prediction, and expression profiling were performed, with qRT-PCR validation under drought and salt stress and subcellular/autoregulation assays for selected proteins. The OsB3 members were divided into ARF, RAV, LAV and REM subfamilies, distributed unevenly across 11 chromosomes and showing relatively close homology to sorghum genes. Subfamilies differed markedly in domain composition, exon number and motif organization, indicating functional divergence. Promoters were enriched in cis-elements associated with hormone signaling, abiotic stress and growth/developmental regulation. OsB3 genes showed tissue-specific expression in roots, stems, leaves, flowers and seeds and differential responses to ABA, JA and ethylene. qRT-PCR showed significant upregulation of OsARF3, OsARF10 and OsRAV6 under 20% PEG 6000-simu",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q037",
+      "origins": [
+        "2026-12-25/1315/2026_Genome-wide identification and molecular evolution of B3 genes with a focus on abiotic str.md"
+      ]
+    },
+    {
+      "title": "Nanocomposites of Triethanolamine-Functionalized rGO-CeO2 for the Eradication of Drug-Resistant Helicobacter pylori Strains",
+      "doi": "10.1021/acs.langmuir.6c05998",
+      "pmcid": "",
+      "date": "2026-12-22",
+      "source": "OpenAlex:Langmuir",
+      "topics": [
+        "微生物与生化药学"
+      ],
+      "url": "https://doi.org/10.1021/acs.langmuir.6c05998",
+      "abstract": "In this study, we present a hybrid nanocomposite, rGO-CeO2-TEA, consisting of TEA-functionalized rGO decorated with CeO2 NPs. The rGO-CeO2-TEA nanocomposites were synthesized via a simple hydrothermal process. The MTT assay performed on L929 mouse fibroblasts demonstrated relative metabolic activity above 70% across all tested nanomaterial concentrations (0.125-1 mg/mL), consistent with the in vitro cytotoxicity screening criterion of ISO 10993-5. Importantly, antibacterial tests revealed that rGO-CeO2-TEA displayed the strongest activity against all tested H. pylori strains, including multidrug-resistant clinical isolates, with MIC and MBC values of 16 μg/mL. This represented up to 96.8% reduction in MIC compared with GO. Furthermore, biological performance analysis revealed anantibacterial enhancement factor (AEF) of 31.25 and an MTT-based screening exposure-to-MIC ratio of 62.5, indicating a favorable preliminary balance between antibacterial activity and cytocompatibility. The combined effects of rGO, CeO2, and TEA may contribute to enhanced antimicrobial performance through interfacial charge transfer, reactive oxygen species (ROS) generation, and bacterial membrane disruption",
+      "baseline_kind": "边界待核",
+      "baseline_reason": "未命中领域特异性锚点词（仅泛化词命中，需人工确认）",
+      "id": "Q038",
+      "origins": [
+        "2026-12-25/1315/2026_Nanocomposites of Triethanolamine-Functionalized rGO-CeO2 for the Eradication of Drug-Resi.md"
+      ]
+    }
+  ]
+}

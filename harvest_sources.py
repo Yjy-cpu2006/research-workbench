@@ -30,12 +30,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 import workbench_paths as _wp
+import harvest_http as hh
 from pathlib import Path
 
 _SSL_CTX = ssl.create_default_context()
 _SSL_CTX.check_hostname = False
 _SSL_CTX.verify_mode = ssl.CERT_NONE
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WorkBuddy-Harvest/1.0 (mailto:research@example.com)"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WorkBuddy-Harvest/1.0"
 
 # 主题方向分类词表（用户指定的 6 个方向 + 其他）
 TOPIC_RULES = {
@@ -105,13 +106,21 @@ HARD_GATE = {
              # 补：胰岛素类似物/脂化修饰、蛋白药物递送等具体技术词
              "insulin analog", "lipidated", "protein therapeutic", "therapeutic antibody",
              "peptide drug", "protein engineering", "drug formulation", "pharmaceutical",
-             "nanostructured protein", "biomaterial", "insulin"],
-    "生物学": ["biology", "生物学", "molecular", "分子生物学", "gene regulation",
+             "nanostructured protein", "biomaterial", "insulin",
+             # 2026-12-25 补：药物发现/药物分析机制词（回放 Q001/Q021 误伤修正）
+             "drug discovery", "mass spectrometry", "tandem mass spectrometry",
+             "metabolite identification", "structure elucidation",
+             "compound screening", "ligand binding affinity"],
+    "生物学": ["biology", "生物学", "molecular biology", "molecular mechanism",
+            "molecular pathway", "分子生物学", "gene regulation",
             "基因调控", "enzyme", "酶", "protein structure", "蛋白结构", "cell biology",
             # 补：信号通路/转录组/多组学等通用生命科学词（不覆盖 AI/作物病害类跑题）
             "wnt signaling", "signal transduction", "transcriptome", "transcriptomic",
             "gene regulatory network", "epigenetic", "chromatin", "non-coding rna",
-            "developmental biology", "neurodevelopment", "cellular automata"],
+            "developmental biology", "neurodevelopment", "cellular automata",
+            # 2026-12-25 补：细胞增殖/组织发育机制词（回放 Q023 误伤修正）
+            "cell proliferation", "hair follicle", "epidermis", "epidermal",
+            "hair cycle", "stem cell differentiation"],
 }
 
 
@@ -124,18 +133,23 @@ def hard_gate_ok(text: str) -> bool:
     return False
 
 
+# 按源当日熔断标记：DeepXiv 连续 8 轮 0 命中、PubScholar 浏览器轮次超时，
+# 首轮失败/空结果即停用该源当日剩余关键词，避免无效等待（P3-1）。
+_DAILY_SKIP: dict[str, str] = {}
+_DAILY_KEY = ""
+
+
+def _reset_daily_flags_if_needed():
+    global _DAILY_KEY, _DAILY_SKIP
+    today = dt.date.today().isoformat()
+    if _DAILY_KEY != today:
+        _DAILY_KEY = today
+        _DAILY_SKIP = {}
+
+
 def _get(url: str, timeout: int = 40, retries: int = 3) -> bytes:
-    last = None
-    for i in range(retries):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX) as r:
-                return r.read()
-        except Exception as e:
-            last = e
-            if i < retries - 1:
-                time.sleep(1.5 * (i + 1))
-    raise last
+    """统一走 harvest_http：自适应限速 + Retry-After + 退避抖动 + 熔断。"""
+    return hh.fetch(url, timeout=timeout, retries=max(0, retries - 1))
 
 
 def _mk(title, abstract, authors, year, date, doi, pmid, pmcid, source, url, pdf_url, is_oa,
@@ -146,13 +160,22 @@ def _mk(title, abstract, authors, year, date, doi, pmid, pmcid, source, url, pdf
         u = (u or "").strip()
         if u and u not in cands:
             cands.append(u)
+    # 年份以真实发表日期为准：Europe PMC 的 pubYear 可能是 2027 这类预印/在线优先
+    # 未来年份，而 firstPublicationDate 是 2026-12-23；若直接按 pubYear 归档会
+    # 生成不存在的「2027」目录（12-25 实测）。同时钳制不超过基准年。
+    y = str(year or "")[:4]
+    d = str(date or "")[:10]
+    if len(d) >= 4 and d[:4].isdigit():
+        y = d[:4]
+    if y.isdigit() and int(y) > dt.date.today().year:
+        y = str(dt.date.today().year)
     return {
         "id": (doi or pmid or pmcid or url or title).strip(),
         "title": title,
         "abstract": clean(abstract)[:1200],
         "authors": authors or [],
-        "year": str(year or "")[:4],
-        "date": date or "",
+        "year": y,
+        "date": d,
         "doi": (doi or "").strip().lower(),
         "pmid": str(pmid or "").strip(),
         "pmcid": str(pmcid or "").strip(),
@@ -175,7 +198,8 @@ def fetch_openalex(query: str, date_from: str, date_to: str, limit: int = 25) ->
         if date_to:
             filt.append("to_publication_date:" + date_to)
         params = {
-            "search": query, "per-page": str(limit), "mailto": "research@example.com",
+            "search": query, "per-page": str(limit),
+            "mailto": hh._contact_email(),
             "select": ("id,doi,title,abstract_inverted_index,publication_date,authorships,"
                        "primary_location,open_access,ids,locations"),
         }
@@ -328,9 +352,13 @@ def _load_deepxiv_token() -> str:
 
 def fetch_deepxiv(query: str, date_from: str, date_to: str, limit: int = 15) -> list[dict]:
     out = []
+    _reset_daily_flags_if_needed()
+    if "deepxiv" in _DAILY_SKIP:
+        return out
     token = _load_deepxiv_token()
     if not token:
         log("    ⚠ DeepXiv: 无 token，跳过")
+        _DAILY_SKIP["deepxiv"] = "no_token"
         return out
     try:
         params = {"type": "retrieve", "query": query, "source": "arxiv",
@@ -355,16 +383,28 @@ def fetch_deepxiv(query: str, date_from: str, date_to: str, limit: int = 15) -> 
                     "",
                     True,
                 ))
-        log(f"    DeepXiv[{query[:24]}] → {len(out)} 篇")
+        if not out:
+            _DAILY_SKIP["deepxiv"] = "首轮 0 命中，当日停用剩余轮次"
+            log("    ⚠ DeepXiv 首轮 0 命中，当日停用剩余轮次（P3-1）")
+        else:
+            log(f"    DeepXiv[{query[:24]}] → {len(out)} 篇")
     except Exception as e:
-        log(f"    ⚠ DeepXiv[{query[:24]}] 失败: {type(e).__name__}: {str(e)[:80]}")
+        _DAILY_SKIP["deepxiv"] = "首轮异常，当日停用剩余轮次"
+        log(f"    ⚠ DeepXiv[{query[:24]}] 失败: {type(e).__name__}: {str(e)[:80]}；当日停用剩余轮次")
     return out
 
 
 # ---------------- 5. PubScholar（中文，Playwright 无头）----------------
+_PUBSCHOLAR_FAILS = 0
+
+
 def fetch_pubscholar(query: str, limit: int = 10) -> list[dict]:
     """调用现有 daily_watch.py 里的 PubScholar 检索逻辑（若可用），否则降级。"""
+    global _PUBSCHOLAR_FAILS
     out = []
+    _reset_daily_flags_if_needed()
+    if "pubscholar" in _DAILY_SKIP:
+        return out
     try:
         import workbench_paths as _wp  # 本模块同目录的路径解析器
         sys.path.insert(0, str(_wp.BASE))
@@ -386,16 +426,25 @@ def fetch_pubscholar(query: str, limit: int = 10) -> list[dict]:
                 p.get("url", "") or ("https://doi.org/" + doi if doi else ""),
                 "", False,
             ))
+        if out:
+            _PUBSCHOLAR_FAILS = 0
+        else:
+            _PUBSCHOLAR_FAILS += 1
         log(f"    PubScholar[{query[:24]}] → {len(out)} 篇")
     except Exception as e:
+        _PUBSCHOLAR_FAILS += 1
         log(f"    ⚠ PubScholar[{query[:24]}] 降级: {type(e).__name__}: {str(e)[:80]}")
+    if _PUBSCHOLAR_FAILS >= 2:
+        _DAILY_SKIP["pubscholar"] = "连续 2 轮异常，当日停用剩余轮次"
+        log("    ⚠ PubScholar 连续 2 轮异常，当日停用剩余轮次（P3-1）")
     return out
 
 
 # ---------------- 全文获取回退：Unpaywall ----------------
 # Unpaywall 是开放 API（免费、仅需 email），返回每个 OA 位置的 PDF 直链。
 # 注意：email 必须是非 example.com 的真实地址，否则服务端返回 422。
-UNPAYWALL_EMAIL = os.environ.get("UNPAYWALL_EMAIL", "unpaywall_01@example.org")
+# R3：统一从 harvest_http 读取环境变量；未配置时直接跳过，避免必然 422 的无效请求。
+UNPAYWALL_EMAIL = hh._contact_email()
 
 _unpaywall_cache: dict[str, list[str]] = {}
 
@@ -407,10 +456,15 @@ def unpaywall_pdf_urls(doi: str, timeout: int = 25) -> list[str]:
         return []
     if doi in _unpaywall_cache:
         return _unpaywall_cache[doi]
+    email = hh._contact_email()
+    if not hh.has_real_contact_email():
+        # 占位邮箱必被 Unpaywall 判 422；未配置真实邮箱时干净跳过
+        _unpaywall_cache[doi] = []
+        return []
     out: list[str] = []
     try:
         url = ("https://api.unpaywall.org/v2/" + urllib.parse.quote(doi)
-               + "?email=" + urllib.parse.quote(UNPAYWALL_EMAIL))
+               + "?email=" + urllib.parse.quote(email))
         data = json.loads(_get(url, timeout=timeout, retries=2).decode("utf-8", "replace"))
         locs = list(data.get("oa_locations") or [])
         best = data.get("best_oa_location")

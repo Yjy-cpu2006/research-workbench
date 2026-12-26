@@ -30,6 +30,7 @@ import webbrowser
 import time
 
 import paths
+import workbench_paths as _wp
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 _RELAUNCH = {}
@@ -391,6 +392,532 @@ def dashboard(cfg):
     return out
 
 
+# 2026-12-25：运行指挥台（一期）。把后台管道的状态与账本接到桌面页面。
+# 分层单向：数据层(_read_json_quiet/_ops_quarantine_cards) → 计算层(_ops_today_items/ops_snapshot)
+# → 路由层(do_GET/do_POST)。渲染在前端，各层之间无双向调用。
+_OPS_AUDIT_LOCK = threading.Lock()
+_OPS_ACTION_LOCK = threading.Lock()
+_OPS_AUDIT = os.path.join(BASE, "tasks_state", "workbench_ops.jsonl")
+_OPS_AUDIT_MAX = 1024 * 1024  # 1 MB 后滚动保留一份上一代，避免无界增长
+_MAX_BODY = 2 * 1024 * 1024   # POST 请求体上限 2 MB（导入恢复足够，防超大包占内存）
+
+
+def _ops_audit(action, detail):
+    """只追加审计记录，不覆盖历史；超过 1 MB 时滚动保留上一代。"""
+    try:
+        rec = {"at": datetime.datetime.now().isoformat(timespec="seconds"),
+               "action": action, "detail": detail}
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        with _OPS_AUDIT_LOCK:
+            try:
+                if os.path.getsize(_OPS_AUDIT) > _OPS_AUDIT_MAX:
+                    rotated = _OPS_AUDIT + ".1"
+                    os.replace(_OPS_AUDIT, rotated)  # 覆盖上一代，始终只保留 1 份历史
+            except OSError:
+                pass
+            with open(_OPS_AUDIT, "a", encoding="utf-8") as f:
+                f.write(line)
+    except OSError:
+        pass
+
+
+def _ops_quarantine_cards(limit=30):
+    """数据层：读隔离待核卡片（含按日期分子目录），只取最近 limit 张。"""
+    root = _wp.DEST_ROOT / _wp.QUARANTINE_DIR
+    if not root.is_dir():
+        return []
+    try:
+        files = [p for p in root.rglob("*.md") if p.is_file()]
+    except OSError:
+        return []
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    cards = []
+    for p in files[:limit]:
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")[:1500]
+            mtime = datetime.datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        except OSError:
+            continue
+        title = text[2:].split("\n", 1)[0].strip() if text.startswith("# ") else p.stem
+        m_reason = re.search(r"隔离（[^）]*）[：:]\s*(.+)", text)
+        m_run = re.search(r"run_id[：:]\s*(\S+)", text)
+        m_sugg = re.search(r"人工确认后可移回\s*(\S+?)\s*目录", text)
+        cards.append({
+            "id": p.relative_to(root).as_posix(),
+            "title": title[:140],
+            "kind": "边界待核" if "边界待核" in text[:400] else "明确跑题",
+            "reason": (m_reason.group(1).strip() if m_reason else "")[:200],
+            "run_id": m_run.group(1) if m_run else "",
+            "suggested_dir": m_sugg.group(1) if m_sugg else "",
+            "mtime": mtime,
+        })
+    return cards
+
+
+def _ops_inventory_summary():
+    """数据层：只读解析「全任务成果清单」顶部 KPI，避免每次请求重扫文献库。"""
+    path = _wp.DEST_ROOT / "全任务成果清单.html"
+    if not path.is_file():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")[:300000]
+        kpis = re.findall(
+            r'<div class="kpi">\s*<div class="n">\s*(\d+)\s*</div>\s*<div class="l">\s*([^<]+?)\s*</div>\s*</div>', text)
+        def pick(word):
+            for n, label in kpis:
+                if word in label:
+                    return int(n)
+            return 0
+        same = re.search(r"本次检出\s*(\d+)\s*组", text)
+        return {
+            "path": str(path),
+            "mtime": datetime.datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+            "total": pick("文献总数"),
+            "pdf": pick("带 PDF"),
+            "meta_only": pick("仅元数据"),
+            "directions": pick("覆盖主题"),
+            "same_title_multi_doi": int(same.group(1)) if same else 0,
+        }
+    except OSError:
+        return {}
+
+
+def _ops_backup_state():
+    """写 state.json 前先留一份带时间戳的备份（同目录，_lock 内执行）。"""
+    if not os.path.isfile(STATE_PATH):
+        return None
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    dst = os.path.join(_wp.STATE_DIR, "state_backup_%s.json" % stamp)
+    with _STATE_LOCK:
+        shutil.copy2(STATE_PATH, dst)
+    return os.path.basename(dst)
+
+
+def _ops_write_state(state):
+    """原子写 state.json（与 save_pipeline_state 同目录 replace，防跨盘）。"""
+    payload = json.dumps(state, ensure_ascii=False).encode("utf-8")
+    if len(payload) > 65536:
+        raise ValueError("状态体积超过上限")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STATE_PATH) or BASE,
+                               prefix=".state-", suffix=".tmp")
+    try:
+        os.write(fd, payload)
+        os.close(fd)
+        fd = -1
+        with _STATE_LOCK:
+            os.replace(tmp, STATE_PATH)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _ops_recent_files(pattern, limit=5):
+    """数据层：列出 tasks_state 下匹配前缀的最近文件（只读元信息）。"""
+    try:
+        files = [p for p in _wp.STATE_DIR.glob(pattern) if p.is_file()]
+    except OSError:
+        return []
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return [{"name": p.name,
+             "mtime": datetime.datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+             "size": p.stat().st_size} for p in files[:limit]]
+
+
+def _ops_lock_probe(lock_path):
+    """只读探测 OS 级文件锁是否仍被进程持有；不截断、不改写锁文件。
+
+    daily_watch.lock 是进程互斥用的 OS 级锁：进程退出自动释放，但文件本身保留。
+    因此不能用文件存在或 mtime 判「滞留」——那会把正常结束的旧锁误报为异常。
+    """
+    info = {"present": False, "held": False, "age_hours": None, "since": ""}
+    if not lock_path.is_file():
+        return info
+    try:
+        st = lock_path.stat()
+        info["present"] = True
+        info["age_hours"] = round((time.time() - st.st_mtime) / 3600.0, 1)
+        info["since"] = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+        # r+b 不截断原文件；只用非阻塞探测，立即释放，不干扰正在运行的任务
+        with open(lock_path, "r+b") as fh:
+            try:
+                import msvcrt
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    info["held"] = False
+                except OSError:
+                    info["held"] = True
+            except ImportError:
+                try:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_NB | fcntl.LOCK_EX)
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    info["held"] = False
+                except OSError:
+                    info["held"] = True
+    except OSError:
+        pass
+    return info
+
+
+def _ops_data_layer():
+    """只读聚合 P1 数据层：SQLite 计数、过滤链、逐源命中、复核账本与运行锁。"""
+    state = _wp.STATE_DIR
+    out = {
+        "sqlite": {"available": False, "tables": {}, "size": 0},
+        "meta_run": None,
+        "filter_stats": {},
+        "source_stat": {},
+        "outcome": {},
+        "review": {"total": 0, "applied": 0, "dedup": 0},
+        "lock": {"present": False, "held": False, "age_hours": None, "since": ""},
+        "error": "",
+    }
+    db = state / "harvest.sqlite3"
+    if db.is_file():
+        try:
+            # 只读 URI 模式：绝不因页面查看而给生产库加写锁或建 -wal 文件
+            uri = "file:%s?mode=ro" % urllib.parse.quote(str(db).replace("\\", "/"), safe="/:")
+            conn = sqlite3.connect(uri, uri=True, timeout=2)
+            try:
+                for t in ("runs", "papers", "downloads", "oa_hits", "quarantine", "source_calls"):
+                    try:
+                        out["sqlite"]["tables"][t] = conn.execute(
+                            'SELECT COUNT(*) FROM "%s"' % t).fetchone()[0]
+                    except sqlite3.Error:
+                        out["sqlite"]["tables"][t] = None
+                try:
+                    row = conn.execute(
+                        "SELECT run_id, base_date, started_at, finished_at, duration_s "
+                        "FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()
+                    if row:
+                        out["meta_run"] = dict(zip(
+                            ("run_id", "base_date", "started_at", "finished_at", "duration_s"), row))
+                except sqlite3.Error:
+                    pass  # 旧版库缺列时降级，后续由 search_meta.json 补齐
+            finally:
+                conn.close()
+            if all(v is None for v in out["sqlite"]["tables"].values()):
+                out["error"] = "SQLite 结构损坏或版本不兼容"
+            else:
+                out["sqlite"]["available"] = True
+                out["sqlite"]["size"] = db.stat().st_size
+        except (sqlite3.Error, OSError) as exc:
+            out["error"] = "SQLite 读取失败：%s" % str(exc)[:120]
+    else:
+        out["error"] = "P1 数据层尚未生成 harvest.sqlite3"
+
+    meta = _read_json_quiet(str(state / "search_meta.json")) or {}
+    runs = meta.get("runs") if isinstance(meta, dict) else []
+    if isinstance(runs, list) and runs and isinstance(runs[-1], dict):
+        r = runs[-1]
+        out["meta_run"] = {k: r.get(k) for k in
+                           ("run_id", "base_date", "duration_s", "window", "dry_run",
+                            "regression_warnings")}
+        out["filter_stats"] = r.get("filter_stats") if isinstance(r.get("filter_stats"), dict) else {}
+        out["source_stat"] = r.get("source_stat") if isinstance(r.get("source_stat"), dict) else {}
+        out["outcome"] = r.get("outcome") if isinstance(r.get("outcome"), dict) else {}
+
+    review_log = state / "quarantine_review.jsonl"
+    if review_log.is_file():
+        try:
+            with open(review_log, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    out["review"]["total"] += 1
+                    if rec.get("applied"):
+                        out["review"]["applied"] += 1
+                    if rec.get("dedup"):
+                        out["review"]["dedup"] += 1
+        except OSError:
+            pass
+
+    out["lock"] = _ops_lock_probe(state / "daily_watch.lock")
+    return out
+
+
+def _ops_today_items(parts):
+    """计算层：由已读取的状态生成「今天要处理」；未解决的项自动顺延并标注天数。"""
+    today = datetime.date.today().isoformat()
+    items = []
+
+    def add(key, severity, title, detail, action, action_label, since=""):
+        overdue = False
+        overdue_days = 0
+        if since and len(since) >= 10 and since[:10] < today:
+            try:
+                d0 = datetime.date.fromisoformat(since[:10])
+                overdue_days = (datetime.date.today() - d0).days
+                overdue = overdue_days > 0
+            except ValueError:
+                pass
+        if overdue:
+            severity = "danger"
+        items.append({
+            "id": key, "severity": severity, "title": title,
+            "detail": detail + ("｜已顺延 %d 天" % overdue_days if overdue else ""),
+            "action": action, "action_label": action_label,
+            "overdue": overdue, "since": since[:16],
+        })
+
+    pending = parts["pending"]
+    n_pending = len(pending.get("items") or [])
+    if n_pending:
+        add("pending_zotero", "danger", "Zotero 入库失败队列 %d 篇" % n_pending,
+            "失败条目已落盘，补入前会自动核对是否已在库", "flush_pending", "一键补入")
+
+    dw = parts["daily_watch"]
+    run_at = str(dw.get("run_at") or "")
+    health = dw.get("health") or {}
+    eval_ = dw.get("eval") or {}
+    zotero = eval_.get("zotero") or {}
+    warns = []
+    if health.get("status") not in ("healthy", None):
+        warns.append("依赖健康 %s" % health.get("status"))
+    if (dw.get("search") or {}).get("status") == "error":
+        warns.append("检索失败")
+    if zotero.get("outage"):
+        warns.append("Zotero MCP 中断")
+    if zotero.get("failed", 0) or zotero.get("queued", 0):
+        warns.append("入库失败 %d / 入队 %d" % (zotero.get("failed", 0), zotero.get("queued", 0)))
+    if warns:
+        add("daily_watch", "warn", "评估入库异常：" + "；".join(warns),
+            "run_at %s" % (run_at or "未知"), "open_report", "查看日报", run_at)
+
+    for tag, hd in (("全量体检", parts["health_full"]), ("快速体检", parts["health_quick"])):
+        if not hd:
+            continue
+        bad = list(dict.fromkeys((hd.get("down") or []) + (hd.get("degraded") or [])))
+        if bad:
+            add("dep_" + tag, "warn", "%s异常：%s" % (tag, "、".join(bad)),
+                "检查于 %s" % (hd.get("checked_at") or "未知"),
+                "goto_telemetry", "查看遥测", str(hd.get("checked_at") or ""))
+
+    hist = parts["metrics"]
+    last = hist[-1] if hist else None
+    if last and (last.get("regression_warnings") or last.get("alerts")):
+        msg = (last.get("regression_warnings") or last.get("alerts"))[0]
+        add("regression", "warn", "采集回归预警：%s" % msg,
+            "run_id %s" % (last.get("run_id") or "未知"),
+            "goto_telemetry", "查看遥测", str(last.get("base_date") or ""))
+
+    eval_hist = parts["eval_metrics"]
+    eval_last = eval_hist[-1] if eval_hist else None
+    if eval_last and (eval_last.get("alerts") or eval_last.get("regression_warnings")):
+        msg = (eval_last.get("alerts") or eval_last.get("regression_warnings"))[0]
+        add("eval_regression", "warn", "评估入库回归预警：%s" % msg,
+            "run_id %s" % (eval_last.get("run_id") or "未知"),
+            "goto_telemetry", "查看遥测", str(eval_last.get("date") or ""))
+
+    proposals = (parts["proposals"] or {}).get("proposals") or {}
+    if proposals:
+        add("rule_proposals", "warn", "候选规则 %d 条待人工确认" % len(proposals),
+            "自动运行不会自行改写词表，需你点头后晋升", "goto_quarantine", "去复核")
+
+    cards = parts["cards"]
+    if cards:
+        add("quarantine", "info", "隔离待核最近 %d 张卡片" % len(cards),
+            "最新 %s" % cards[0]["mtime"], "goto_quarantine", "去复核", cards[0]["mtime"])
+
+    dl = parts.get("data_layer") or {}
+    if dl.get("error"):
+        add("data_layer", "danger", "P1 数据层异常：%s" % dl["error"],
+            "检查 harvest.sqlite3 与 search_meta.json", "goto_assets", "查看资产", "")
+    lk = dl.get("lock") or {}
+    if lk.get("held"):
+        add("watch_running", "info", "评估入库任务运行中（自 %s）" % (lk.get("since") or "未知"),
+            "锁正被进程持有，属正常状态", "goto_telemetry", "查看遥测", "")
+
+    if not items:
+        add("all_clear", "ok", "今日运行无异常",
+            "失败队列、依赖体检、回归预警与规则提案均为空", "", "")
+    return items
+
+
+def ops_snapshot(cfg):
+    """只读聚合：今日待办 / 管道遥测 / 隔离复核队列，供页面一次拉取。"""
+    state = _wp.STATE_DIR
+    parts = {
+        "pending": _read_json_quiet(str(state / "pending_zotero.json")) or {},
+        "daily_watch": _read_json_quiet(str(state / "daily_watch_state.json")) or {},
+        "health_full": _read_json_quiet(str(state / "dep_health.json")),
+        "health_quick": _read_json_quiet(str(state / "dep_health_quick.json")),
+        "proposals": _read_json_quiet(str(state / "rule_proposals.json")),
+        "metrics": [],
+        "eval_metrics": [],
+    }
+    m_raw = _read_json_quiet(str(state / "harvest_metrics.json")) or {}
+    hist = (m_raw.get("history") or []) if isinstance(m_raw, dict) else (m_raw if isinstance(m_raw, list) else [])
+    parts["metrics"] = [h for h in hist if isinstance(h, dict)]
+    e_raw = _read_json_quiet(str(state / "daily_watch_metrics.json")) or []
+    if isinstance(e_raw, dict):
+        e_raw = e_raw.get("history") or []
+    parts["eval_metrics"] = [h for h in e_raw if isinstance(h, dict)] if isinstance(e_raw, list) else []
+    parts["cards"] = _ops_quarantine_cards()
+    parts["data_layer"] = _ops_data_layer()
+
+    recent = parts["metrics"][-7:]
+    eval_recent = parts["eval_metrics"][-7:]
+    def median_of(key, rows=None):
+        vals = [h.get(key) for h in (rows if rows is not None else recent)
+                if isinstance(h.get(key), (int, float))]
+        vals.sort()
+        if not vals:
+            return None
+        mid = len(vals) // 2
+        return round(vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2, 1)
+
+    review_log = state / "quarantine_review.jsonl"
+    review_count = 0
+    if review_log.is_file():
+        try:
+            with open(review_log, "r", encoding="utf-8", errors="replace") as f:
+                review_count = sum(1 for line in f if line.strip())
+        except OSError:
+            pass
+
+    cd = _read_json_quiet(str(state / "domain_cooldown.json")) or {}
+    oa = _read_json_quiet(str(state / "oa_hits.json")) or {}
+    harvest = _read_json_quiet(str(state / "harvest_state.json")) or {}
+    return {
+        "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "today": _ops_today_items(parts),
+        "telemetry": {
+            "history": parts["metrics"][-14:],
+            "baseline": {
+                "count": len(recent),
+                "duration_s": median_of("total_duration_s"),
+                "pdf_ok": median_of("pdf_ok"),
+                "pdf_fail": median_of("pdf_fail"),
+                "quarantined": median_of("quarantined"),
+            },
+            "health_full": parts["health_full"],
+            "health_quick": parts["health_quick"],
+            "domain_cooldown": cd.get("hosts") if isinstance(cd, dict) else {},
+            "oa_hits_count": len(oa) if isinstance(oa, dict) else 0,
+            "harvest_latest": {
+                "base_date": harvest.get("base_date"),
+                "fresh": harvest.get("fresh"),
+                "pdf_ok": harvest.get("pdf_ok"),
+                "pdf_fail": harvest.get("pdf_fail"),
+                "quarantined": harvest.get("quarantined"),
+                "source_stat": harvest.get("source_stat") or {},
+            },
+            "eval_history": parts["eval_metrics"][-14:],
+            "eval_baseline": {
+                "count": len(eval_recent),
+                "duration_s": median_of("duration_s", eval_recent),
+            },
+        },
+        "quarantine": {
+            "cards": parts["cards"],
+            "proposals": parts["proposals"].get("proposals") if isinstance(parts["proposals"], dict) else {},
+            "review_count": review_count,
+        },
+        "assets": {
+            "inventory": _ops_inventory_summary(),
+            "pipeline": load_pipeline_state(),
+            "backups": _ops_recent_files("state_backup_*.json", 5),
+            "audit": _ops_recent_files("workbench_ops.jsonl", 1),
+            "data_layer": parts["data_layer"],
+        },
+    }
+
+
+def ops_action(data):
+    """受控写操作：仅复核决定与失败队列补入；动作白名单 + 路径白名单 + 审计。"""
+    import quality_gate
+    action = str(data.get("action") or "")
+    if action == "review":
+        card_id = str(data.get("card_id") or "")
+        decision = str(data.get("decision") or "")
+        apply = bool(data.get("apply"))
+        if decision not in ("move_back", "keep_quarantined"):
+            return {"ok": False, "error": "不支持的复核决定"}
+        root = (_wp.DEST_ROOT / _wp.QUARANTINE_DIR).resolve()
+        try:
+            card = (root / card_id).resolve()
+        except OSError:
+            return {"ok": False, "error": "卡片路径无效"}
+        if root not in card.parents or not card.is_file() or card.suffix.lower() != ".md":
+            return {"ok": False, "error": "卡片路径不在隔离待核目录内"}
+        rec = quality_gate.review_decision(card, decision, apply=apply)
+        _ops_audit("review", {"card_id": card_id, "decision": decision, "apply": apply})
+        return {"ok": True, "record": rec}
+    if action == "flush_pending":
+        pending = _read_json_quiet(str(_wp.STATE_DIR / "pending_zotero.json")) or {}
+        if not (pending.get("items") or []):
+            return {"ok": True, "message": "失败队列为空，无需补入"}
+        with _OPS_ACTION_LOCK:
+            try:
+                proc = subprocess.run(
+                    [sys.executable, os.path.join(BASE, "daily_watch.py"), "--flush-pending"],
+                    cwd=BASE, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=300)
+            except subprocess.TimeoutExpired:
+                return {"ok": False, "error": "补入超时（300s），请检查 Zotero MCP 状态"}
+        tail = "\n".join((proc.stdout or "").splitlines()[-12:])
+        _ops_audit("flush_pending", {"rc": proc.returncode})
+        return {"ok": proc.returncode == 0, "rc": proc.returncode, "tail": tail}
+    if action == "import_state":
+        payload = data.get("state")
+        if not isinstance(payload, dict) or not isinstance(payload.get("projects"), dict):
+            return {"ok": False, "error": "备份格式不含课题进度（projects）"}
+        projects = payload["projects"]
+        if len(projects) > _MAX_PROJECTS:
+            return {"ok": False, "error": "课题数量超过上限 %d" % _MAX_PROJECTS}
+        clean = {"current": "", "projects": {}}
+        now = time.time()
+        try:
+            for name, item in projects.items():
+                pname = _clean_project(name)
+                if pname in clean["projects"]:
+                    raise ValueError("课题重名: " + pname)
+                stages = (item or {}).get("stages") if isinstance(item, dict) else None
+                if not isinstance(stages, dict):
+                    raise ValueError("课题 %s 缺少 stages" % pname)
+                c_stages = {}
+                for k, v in stages.items():
+                    ks = str(k)
+                    if not _STAGE_KEY_RE.match(ks) or not isinstance(v, bool):
+                        raise ValueError("非法阶段项: " + ks)
+                    c_stages[ks] = v
+                clean["projects"][pname] = {"stages": c_stages, "saved_at": now}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        cur = str(payload.get("current") or "").strip()
+        clean["current"] = cur if cur in clean["projects"] else (
+            sorted(clean["projects"])[0] if clean["projects"] else _DEFAULT_PROJECT)
+        backup = _ops_backup_state()
+        _ops_write_state(clean)
+        _ops_audit("import_state", {"backup": backup, "projects": sorted(clean["projects"])})
+        return {"ok": True, "backup": backup, "projects": sorted(clean["projects"])}
+    if action == "reset_stages":
+        state = _normalize_state(_read_state_raw())
+        name = _clean_project(str(data.get("project") or "")) if data.get("project") else state["current"]
+        if name not in state["projects"]:
+            return {"ok": False, "error": "课题不存在: " + name}
+        backup = _ops_backup_state()
+        state["projects"][name] = {"stages": {}, "saved_at": time.time()}
+        _ops_write_state(state)
+        _ops_audit("reset_stages", {"project": name, "backup": backup})
+        return {"ok": True, "project": name, "backup": backup}
+    return {"ok": False, "error": "不支持的操作"}
+
+
 def launch(tool):
     """只接受 registry 中的白名单条目；3 秒内同一项不重复启动。"""
     tid = tool["id"]
@@ -462,6 +989,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _body(self):
         try:
             n = int(self.headers.get("Content-Length", 0))
+            if n < 0 or n > _MAX_BODY:
+                return {}
             return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
         except Exception:
             return {}
@@ -502,6 +1031,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send(400, {"ok": False, "error": str(exc)})
             return
+        if path in ("/api/ops", "/api/ops/export"):
+            # 2026-12-25：运行指挥台只读快照（今日待办 / 遥测 / 隔离复核 / 资产）
+            try:
+                snap = ops_snapshot(cfg)
+                if path == "/api/ops/export":
+                    # 导出附带完整课题进度 state，使备份文件可直接用于「导入恢复」
+                    snap["state"] = _normalize_state(_read_state_raw())
+                self._send(200, snap)
+            except Exception as exc:
+                self._send(200, {"error": str(exc)[:200]})
+            return
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -517,6 +1057,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if not origin and host != allowed:
             self._send(403, {"ok": False, "error": "Host 非本机服务地址，已拒绝"})
+            return
+        try:
+            body_len = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            body_len = 0
+        if body_len > _MAX_BODY:
+            self._send(413, {"ok": False, "error": "请求体超过 2 MB 上限"})
             return
         path = urllib.parse.urlparse(self.path).path
         data = self._body()
@@ -539,6 +1086,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(400, {"ok": False, "error": str(exc)})
                 return
             self._send(200, dict(saved, ok=True))
+            return
+        if path == "/api/ops/action":
+            # 2026-12-25：受控动作（复核决定 / 失败队列补入），沿用上方本机来源校验
+            try:
+                self._send(200, ops_action(data))
+            except (ValueError, TypeError, OSError) as exc:
+                self._send(400, {"ok": False, "error": str(exc)[:200]})
             return
         self._send(404, {"error": "not found"})
 

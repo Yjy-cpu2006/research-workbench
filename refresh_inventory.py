@@ -68,13 +68,17 @@ def load_task_map():
 
 from urllib.parse import quote as _urlquote
 
-def build_download_links(md: Path, doi: str, pmid: str, pmcid: str, orig_url: str, has_pdf: bool) -> list[tuple[str, str]]:
-    """返回 [(标签, URL)]：本地 PDF 优先，其余给可获取全文的外部链接。"""
+def build_download_links(md: Path, doi: str, pmid: str, pmcid: str, orig_url: str,
+                         has_pdf: bool, has_fulltext: bool = False) -> list[tuple[str, str]]:
+    """返回 [(标签, URL)]：本地 PDF / 全文文本优先，其余给可获取全文的外部链接。"""
     links = []
     if has_pdf:
         # 清单 HTML 位于 ROOT 下，用相对路径可直接打开本地 PDF
         rel = md.with_suffix('.pdf').relative_to(ROOT).as_posix()
         links.append(("本地PDF", "./" + _urlquote(rel)))
+    if has_fulltext:
+        rel_t = md.with_suffix('.fulltext.md').relative_to(ROOT).as_posix()
+        links.append(("全文文本", "./" + _urlquote(rel_t)))
     if pmcid:
         links.append(("PMC全文", "https://pmc.ncbi.nlm.nih.gov/articles/" + pmcid + "/"))
     if doi:
@@ -89,6 +93,11 @@ def build_download_links(md: Path, doi: str, pmid: str, pmcid: str, orig_url: st
 
 def scan_cards(task_map):
     items = []
+    # P3-5：预先建归一化标题索引，替代每张卡片全量遍历 task_map 的 O(N×M)
+    title_index = {}
+    for k, v in task_map.items():
+        if len(k) > 20:
+            title_index[norm(k)] = v
     for md in ROOT.rglob('*.md'):
         if md.name in ('全任务成果清单.html', '采集归档验收报告.html'):
             continue
@@ -141,16 +150,19 @@ def scan_cards(task_map):
             task = task_map.get(key, '')
             if not task:
                 nt = norm(title)
-                for k, v in task_map.items():
-                    if len(k) > 20 and (norm(k) == nt or (len(nt) > 25 and nt in norm(k))):
-                        task = v; break
+                task = title_index.get(nt, '')
+                if not task and len(nt) > 25:
+                    for k, v in title_index.items():
+                        if k and nt in k:
+                            task = v; break
             if not task:
                 task = '采集·批次未细分'
         has_pdf = md.with_suffix('.pdf').exists()
-        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf)
+        has_fulltext = md.with_suffix('.fulltext.md').exists()
+        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf, has_fulltext)
         items.append({
             'title': title, 'year': year, 'pubdate': pubdate, 'topic': topic,
-            'task': task, 'has_pdf': has_pdf,
+            'task': task, 'has_pdf': has_pdf, 'has_fulltext': has_fulltext,
             'doi': doi, 'pmid': pmid, 'pmcid': pmcid, 'orig_url': orig_url,
             'links': links,
             'card_rel': md.relative_to(ROOT).as_posix(),
@@ -188,7 +200,8 @@ def patch_cards_with_links():
         m = re.search(r'PMCID[：:]\s*(PMC\d+)', text); pmcid = m.group(1) if m else ''
         m = re.search(r'- 原文链接[：:]\s*(https?://\S+)', text); orig_url = m.group(1).strip() if m else ''
         has_pdf = md.with_suffix('.pdf').exists()
-        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf)
+        has_fulltext = md.with_suffix('.fulltext.md').exists()
+        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf, has_fulltext)
         if not links:
             continue
         block = '\n## 下载链接\n\n' + '\n'.join(f'- [{lab}]({url})' for lab, url in links) + '\n'
@@ -222,11 +235,16 @@ def main():
         if '12-09' in t: return 't3'
         return 't4'
 
-    badge = lambda it: '<span class="badge pdf">PDF</span>' if it['has_pdf'] else '<span class="badge meta">元数据</span>'
+    def badge(it):
+        if it['has_pdf']:
+            return '<span class="badge pdf">PDF</span>'
+        if it.get('has_fulltext'):
+            return '<span class="badge fulltext">全文文本</span>'
+        return '<span class="badge meta">元数据</span>'
     def links_html(it):
         out = []
         for label, url in it.get('links', []):
-            cls = 'dl-local' if label == '本地PDF' else 'dl-ext'
+            cls = 'dl-local' if label in ('本地PDF', '全文文本') else 'dl-ext'
             tag = ''
             if link_status.get(url) == 'dead':
                 tag = '<span class="dl-dead" title="每月抽检标记为失效，请手动核对">⚠</span>'
@@ -283,6 +301,7 @@ tbody tr:last-child td{{border-bottom:none}}
 .badge{{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11px;white-space:nowrap}}
 .badge.pdf{{background:#e8f7f0;color:#0f766e}}
 .badge.meta{{background:#f2f4f7;color:#7b8794}}
+.badge.fulltext{{background:#fef3c7;color:#92400e}}
 .task{{display:inline-block;padding:1px 8px;border-radius:6px;font-size:11px;white-space:nowrap}}
 .task.tz{{background:#eef2ff;color:#4338ca}}
 .task.t3{{background:#fff4e6;color:#b45309}}

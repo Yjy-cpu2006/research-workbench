@@ -1,4 +1,4 @@
-"""daily_watch.py —— WorkBuddy 定时任务入口（每天 12:00 由 Windows 任务计划程序唤醒）。
+"""daily_watch.py —— WorkBuddy 定时任务入口（每天 19:00 五参数自动化唤醒；12:00 裸跑已禁用）。
 
 两件事（对应用户选的 1+2）：
   1. 科研工作台健康监控：跑 workbench.py --check，掉线则记录
@@ -13,27 +13,77 @@
 落盘：
     <study>/literature/logs/daily_watch_YYYYMMDD.log   执行日志
     <repo>/tasks_state/daily_watch_state.json            最近一次状态（供看板读）
+
+模块地图（R5 渐进式模块化，先外置内聚子系统，主入口保持薄 wrapper）：
+    dw_prescreen.py   评估前轻量相关性预筛（R2）
+    dw_review.py      评估侧人工复核账本与候选规则（R4）
+    dw_telemetry.py   结构化遥测与回归预警（P4）
+    harvest_http.py   统一 HTTP 韧性层与联系邮箱入口（P4 / R3）
 """
 from __future__ import annotations
 
 import argparse
 import datetime
 import json
+import random
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import paths
+import harvest_http
+import dw_prescreen
+import dw_review
+import dw_telemetry
 
 WORKBENCH = paths.BASE
 WORKBENCH_PY = WORKBENCH / "workbench.py"
 STATE_DIR = WORKBENCH / "tasks_state"
 # Zotero 入库失败队列：MCP 不可用时把待入库条目持久化，次日补入，避免静默丢失。
-PENDING_ZOTERO = STATE_DIR / "pending_zotero.json"
+PENDING_ZOTERO = (STATE_DIR / "pending_zotero.json").resolve()
+# Zotero「文献雷达」已有标识的本地缓存：MCP 不可用时仍能做前置去重，
+# 避免 12-24 那轮「前置去重拉取失败 → 已在库论文重复评估」浪费 10 分钟 CPU。
+ZOTERO_SEEN_IDS = (STATE_DIR / "zotero_seen_ids.json").resolve()
+# 本轮是否已拉起过 Zotero（避免预热与入库阶段重复启动）
+_ZOTERO_WARM_STARTED = False
+# 进程互斥锁：两个 daily_watch 并行会交错写日志、覆盖 state、重复入库
+# （12-21 13:35/13:44 实测两进程同时跑）。OS 级文件锁，进程退出自动释放。
+LOCK_FILE = (STATE_DIR / "daily_watch.lock").resolve()
 # P2-4 检索去重前置：daily_watch(19:00) 把当次候选标识导出，harvest(19:40) 只消费
 # 当天文件，避免为同一批文献重复下载 PDF / 重复走网络检索。带日期防跨天误用。
-SHARED_SEEN_IDS = STATE_DIR / "shared_seen_ids.json"
+SHARED_SEEN_IDS = (STATE_DIR / "shared_seen_ids.json").resolve()
+# P4 结构化遥测：与 harvest_metrics.json 同构，保留 90 天，供回归预警与趋势对比
+METRICS_FILE = (STATE_DIR / "daily_watch_metrics.json").resolve()
+
+
+def _acquire_lock() -> object | None:
+    """非阻塞获取进程锁；拿到返回锁句柄，拿不到返回 None。
+
+    Windows 用 msvcrt.locking，POSIX 用 fcntl.flock；两者都是 OS 级锁，
+    进程崩溃自动释放，不会留死锁。锁文件内容无所谓（只当锁对象用）。
+    """
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        fh = open(LOCK_FILE, "w", encoding="utf-8")
+    except OSError as e:
+        log(f"  ⚠ 锁文件创建失败（放行不阻塞）: {str(e)[:80]}")
+        return None
+    try:
+        import msvcrt
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        return fh
+    except ImportError:
+        try:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_NB | fcntl.LOCK_EX)
+            return fh
+        except (ImportError, OSError):
+            fh.close()
+            return None
+    except OSError:
+        fh.close()
+        return None
 
 
 def _export_shared_seen_ids(candidates: list[dict]) -> None:
@@ -67,15 +117,37 @@ def _pending_load() -> list[dict]:
 
 
 def _pending_save(items: list[dict]) -> None:
-    """写回待补入队列（保留最近 3 天，按 added 日期过滤）。"""
+    """写回待补入队列（保留最近 3 天，按 added 日期过滤）。
+
+    原子写：先写临时文件再 os.replace 覆盖，两进程竞争也不会写坏 JSON
+    （12-18 MCP down 时 12 篇 keep 全 Traceback 而队列为空，就是写坏/没写到）。
+    """
     import datetime as _dt
+    import os
+    import tempfile
     cutoff = (_dt.date.today() - _dt.timedelta(days=3)).isoformat()
+    warn_cut = (_dt.date.today() - _dt.timedelta(days=2)).isoformat()
     keep = [it for it in items if (it.get("added") or "")[:10] >= cutoff]
+    expired = len(items) - len(keep)
+    near_expiry = sum(1 for it in keep if (it.get("added") or "")[:10] <= warn_cut)
+    if expired:
+        log(f"  ⚠ 失败队列 {expired} 篇超 3 天保留期已过期，请检查 Zotero MCP 是否长期不可用")
+    if near_expiry:
+        log(f"  ⚠ 失败队列 {near_expiry} 篇已存 ≥2 天，若仍未补入将过期")
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        PENDING_ZOTERO.write_text(
-            json.dumps({"items": keep}, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        # 临时文件必须放目标同目录：os.replace 跨盘/跨卷会失败（EXDEV）
+        fd, tmp = tempfile.mkstemp(dir=str(PENDING_ZOTERO.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"items": keep}, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, PENDING_ZOTERO)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError as e:
         log(f"  ⚠ 失败队列写入失败: {str(e)[:80]}")
 
@@ -103,6 +175,61 @@ def _pending_remove(pending: list[dict], ident: str) -> None:
     pending[:] = [x for x in pending if (x.get("ident") or "").lower() != ident]
 
 
+def _load_zotero_seen_cache() -> set[str]:
+    """读本地 Zotero 标识缓存；损坏或缺失返回空集合，不阻断主流程。"""
+    try:
+        if not ZOTERO_SEEN_IDS.is_file():
+            return set()
+        d = json.loads(ZOTERO_SEEN_IDS.read_text(encoding="utf-8"))
+        ids = d.get("ids", []) if isinstance(d, dict) else []
+        return {str(v).strip().upper() for v in ids if str(v).strip()}
+    except Exception:
+        return set()
+
+
+def _save_zotero_seen_cache(ids: set[str]) -> None:
+    """原子写回 Zotero 标识缓存（同目录临时文件 + os.replace）。"""
+    import os
+    import tempfile
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(ZOTERO_SEEN_IDS.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"updated": datetime.date.today().isoformat(),
+                           "count": len(ids), "ids": sorted(ids)},
+                          f, ensure_ascii=False, indent=2)
+            os.replace(tmp, ZOTERO_SEEN_IDS)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as e:
+        log(f"  ⚠ Zotero 标识缓存写入失败（不阻断）: {str(e)[:80]}")
+
+
+def _mcp_error_brief(raw: str, limit: int = 300) -> str:
+    """从 MCP stderr/traceback 提取真正异常行，避免日志只留截断的 traceback 头。"""
+    lines = [ln.strip() for ln in (raw or "").splitlines() if ln.strip()]
+    if not lines:
+        return "未知 MCP 错误"
+    err_line = next((ln for ln in reversed(lines)
+                     if ":" in ln and not ln.startswith("File ")), lines[-1])
+    return (err_line or lines[-1])[:limit]
+
+
+def _zotero_port_open() -> bool:
+    """轻量探测 Zotero MCP 端口 23120（1s 超时，不启子进程）。"""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", 23120), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
 def _bases() -> dict:
     """读 config.json 的 meta.bases 作为本机路径来源（单一事实来源）。
 
@@ -125,22 +252,65 @@ WB_PY = Path(B["python314"]) / "python.exe"
 ZOTERO_EXE = Path(B["zotero_sw"]) / "zotero.exe"
 _ZOTERO_MCP_CALL = Path(B["workbuddy"]) / "mcp_call.py"
 
+# 2026-12-22：MCP 熔断开关。Zotero 未启动/MCP 半死时，每次 _mcp_call 要耗掉
+# 「3 次尝试 × 子进程超时 + 20/40s 退避」；实测一次运行因此从 20 分钟拖到 217 分钟。
+# 只要有一次调用在 3 次尝试后仍以进程级失败告终，本轮后续调用直接快速失败，
+# 由调用方的熔断（add_fails_streak / note_fails）落失败队列。每次运行开始复位。
+#
+# 2026-12-25 借鉴 GitHub 成熟项目加固（只提炼模式，不引入依赖）：
+# - sony/gobreaker：OPEN → 冷却 → HALF_OPEN 单次探测 → CLOSED/重新 OPEN，
+#   修复「旧版 OPEN 后本轮永不恢复，Zotero 冷启动完成也只能等次日」；
+# - jd/tenacity wait_exponential_jitter：有上限的指数退避 + 抖动，避免并发任务同步重试；
+# - blazickjp/arxiv-mcp-server ARXIV_MAX_TOTAL_TIME：单次调用总预算封顶，
+#   连接/读超时与总耗时分层，杜绝无界等待。
+_MCP_DOWN = False
+_MCP_OPENED_AT = 0.0
+_MCP_HALF_OPEN_PROBE = False
+MCP_OPEN_TIMEOUT_S = 180.0   # OPEN 冷却 180s 后允许 1 次半开探测
+MCP_CALL_BUDGET_S = 160.0    # 单次 _mcp_call 总预算，含重试与退避
+MCP_BACKOFF_MAX_S = 60.0     # 单次退避上限
+
+
+def _reset_mcp_breaker() -> None:
+    """每轮开始复位 MCP 熔断：上一轮的故障不该拖累这一轮。"""
+    global _MCP_DOWN, _MCP_OPENED_AT, _MCP_HALF_OPEN_PROBE
+    _MCP_DOWN = False
+    _MCP_OPENED_AT = 0.0
+    _MCP_HALF_OPEN_PROBE = False
+
+
+def _mcp_breaker_allow_probe() -> bool:
+    """OPEN 冷却期满后放行 1 次 HALF_OPEN 探测（gobreaker MaxRequests=1）。"""
+    global _MCP_HALF_OPEN_PROBE
+    if not _MCP_DOWN:
+        return True
+    if _MCP_HALF_OPEN_PROBE:
+        return False
+    if _MCP_OPENED_AT and (time.monotonic() - _MCP_OPENED_AT) >= MCP_OPEN_TIMEOUT_S:
+        _MCP_HALF_OPEN_PROBE = True
+        log("  ▸ MCP 熔断冷却期满，放行 1 次半开探测")
+        return True
+    return False
+
+
+def _mcp_backoff(attempt: int) -> float:
+    """指数退避 + 抖动（tenacity wait_exponential_jitter），上限 60s。"""
+    return min(MCP_BACKOFF_MAX_S, 20.0 * (2 ** attempt) + random.uniform(0, 5))
+
 # 分批大小：未认证 firecrawl 串行调用，一批太多容易触发限流
 BATCH = 6
 # 近 3 年：滚动窗口（今天往前 3 年），下推 firecrawl 服务端过滤
 WINDOW_YEARS = 3
 TOP_LIMIT = 5
-# 逐篇评估上限：12 关键词 × 6 条 = 72 候选，全评 ~30 分钟太重；
-# 按关键词多样性截断（每词至多 EVAL_PER_KW 篇），覆盖全部课题方向
-EVAL_PER_KW = 3
-EVAL_MAX = 36
+# 逐篇评估上限（P4-R2）：本机可用内存约 5.4GB，单篇 Ollama 评估 17-20s，
+# 25 篇耗 7m23s（占整轮约 47%）。不并发推理，改为轻量词面预筛 + 多样性保底，
+# 把送进模型的候选压到 <=20 篇；每关键词保底 1 篇，覆盖全部课题方向。
+EVAL_PER_KW = 2
+EVAL_MAX = 20
 # 评估全局预算：litlib._post 单篇 HTTP 超时 600s，若 Ollama 换驻模型时
 # 某篇卡满，36 篇可拖到 60min+。分片评估，超预算即停，日报注明已评 X/Y。
 EVAL_BUDGET_S = 2400   # 40min
 EVAL_CHUNK = 6         # 每段 6 篇，段间检查已用时间
-# 评估模型标签：从 paper_eval.EVAL_MODEL 动态取（2026-12-21 从 gemma3:4b
-# 切换到 openscience/qwen3-4b-nothink-ctx-20480，模型被删导致全 unsure）
-EVAL_MODEL_LABEL = "qwen3-4b-nothink"
 # 全文获取预算：多数论文非 OA 无 PMCID（数据源限制），偶有 EBI 500 会
 # 退避 48s+超时 90s，单篇可卡 160s。设总预算防 5 篇全卡拖垮整轮。
 FULLTEXT_BUDGET_S = 300  # 5min
@@ -148,6 +318,19 @@ FULLTEXT_BUDGET_S = 300  # 5min
 # StudyLab 工具模块（paper_eval / paper_fetch）所在目录：
 # paper_fetch 依赖 defusedxml，系统 Python 与 StudyLab venv 都已安装
 sys.path.insert(0, str(LITERATURE / "scripts"))
+
+
+def _model_label() -> str:
+    """从 paper_eval.EVAL_MODEL 派生展示标签（单一来源，换模型只改 litlib）。
+
+    openscience/qwen3-4b-nothink-ctx-20480 → qwen3-4b-nothink-ctx-20480
+    导入失败（StudyLab venv 缺失等）降级为通用「本地 LLM」，不阻塞主流程。
+    """
+    try:
+        import paper_eval
+        return paper_eval.EVAL_MODEL.split("/")[-1]
+    except Exception:
+        return "本地 LLM"
 
 
 def log(msg: str, *, quiet: bool = False) -> None:
@@ -273,23 +456,37 @@ def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
     report = [f"# 文献日报 · {today}", ""]
     # 入库状态横幅：把"今天有没有真正入库"放在日报最显眼处，避免静默失败被掩盖
     z_ok, z_failed, z_skipped = zotero.get("ok", 0), zotero.get("failed", 0), zotero.get("skipped", 0)
-    if z_failed > 0:
+    z_imported, z_exists = zotero.get("imported", 0), zotero.get("exists", 0)
+    z_outage, z_queued = bool(zotero.get("outage")), zotero.get("queued", 0)
+    if z_outage or z_failed > 0:
+        queue_hint = (f"Zotero MCP 不可用，{z_queued} 篇已入失败队列，"
+                      "可用 --flush-pending 补入；" if z_outage
+                      else "失败条目已写入失败队列，次日自动补入；")
         report += [
-            f"> ⚠️ **入库异常**：成功 {z_ok} / 失败 {z_failed} / 跳过 {z_skipped}。"
-            f"失败条目已写入失败队列，次日自动补入；请留意 Zotero MCP 状态。", ""]
+            f"> ⚠️ **入库异常**：成功 {z_ok} / 失败 {z_failed} / 跳过 {z_skipped}"
+            + (f" / 队列 {z_queued} 篇" if z_queued else "") + "。"
+            + queue_hint + "请留意 Zotero MCP 状态。", ""]
     elif z_ok == 0 and z_skipped == 0:
         report += ["> ⚠️ **今日无入库**：成功 0 / 失败 0 / 跳过 0，请检查检索是否有 keep。", ""]
     else:
-        report += [f"> ✅ **入库正常**：成功 {z_ok} / 失败 {z_failed} / 跳过 {z_skipped}。", ""]
+        # 12-25 实测：ok 含 exists（已在库去重命中），旧横幅「成功 10」会掩盖
+        #「真实新增 0」。把 imported 与 exists 拆开，避免"今天有没有新文献"误读。
+        detail = (f"真实新增 {z_imported} / 已在库 {z_exists} / "
+                  f"失败 {z_failed} / 跳过 {z_skipped}")
+        if z_imported == 0 and z_exists > 0:
+            report += [f"> ⚠️ **今日无真实新增**：{detail}（本轮 keep 均已在库，去重命中）。", ""]
+        else:
+            report += [f"> ✅ **入库正常**：{detail}。", ""]
     if note:
         report += [note, ""]
     report += [
               f"候选 {judged_n} 篇（近 3 年，雷达关键词）｜"
               f"keep={keeps_n} skip={skips_n} unsure={unsure_n}", "",
-              f"评估模型 {EVAL_MODEL_LABEL}（本地 CPU，逐篇判断）；"
+              f"评估模型 {_model_label()}（本地 CPU，逐篇判断）；"
               "novelty 必须有摘要原文支撑，脑补一律标'摘要未涉及'。",
-              f"Zotero 同步：成功 {zotero['ok']} / 失败 {zotero['failed']} / "
-              f"跳过 {zotero['skipped']}（入库「文献雷达 > 日期」+ 主题子分类）", "",
+              f"Zotero 同步：成功 {zotero['ok']}（真实新增 {z_imported} / 已在库 {z_exists}）/ "
+              f"失败 {zotero['failed']} / 跳过 {zotero['skipped']}"
+              "（入库「文献雷达 > 日期」+ 主题子分类）", "",
               f"主题归类：{zotero.get('topics', 0)} 篇归入 9 个研究主题子分类"
               f"（小球藻环境/高值/机理、微藻、药物递送、AI、蛋白工程、微生物组、其他）", ""]
     for i, p in enumerate(top, 1):
@@ -321,6 +518,11 @@ def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
         else:
             report.append("今日无 keep/unsure 精选——候选全部为 skip 或评估失败。")
         report.append("")
+
+    report += ["---",
+               "评估误判反馈：`python daily_watch.py --review-ident <DOI> "
+               "--review-decision keep|skip --review-reason \"原因\"`"
+               "（写 tasks_state/eval_review.jsonl；>=3 篇不同文献同类原因才生成候选规则，不自动改词表）", ""]
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     report_path = REPORT_DIR / f"daily_watch_{today}.md"
@@ -426,33 +628,58 @@ def _focus_first(papers: list[dict], enabled: bool,
     return sorted(papers, key=key)
 
 
+def _fulltext_usable(r: dict) -> bool:
+    """拒绝 HTTP 错误页伪装成全文：12-25 实测 Springer 503 被落盘为
+    feecrawl_Service_Unavailable.md（337 字符）并计为「✓ 全文获取成功」。
+    边界：真实元数据卡片亦有数千字符，故只按错误名 + 过短长度双判据过滤。
+    """
+    if not isinstance(r, dict) or not r.get("ok"):
+        return False
+    name = str(r.get("path") or "").lower()
+    if "service_unavailable" in name or "service unavailable" in name:
+        return False
+    try:
+        if int(r.get("chars") or 0) < 500:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _eval_and_report(candidates: list[dict], top_limit: int = 3,
                      focus_chlorella: bool = False,
-                     prefer_english: bool = False) -> dict:
+                     prefer_english: bool = False,
+                     note: str | None = None) -> dict:
     """逐篇评估 → 精选 → 写日报。这是「思考型」环节。
 
     每条退出路径都调 _write_report：任一环节崩了日报仍落盘，
     status 字段区分「没捞到 / 评估崩了 / 拉不起模型」三种情形。
+    note 用于透传检索阶段的降级提示（如 OpenAlex 429 失败词），
+    避免日报在候选不足时仍显示绿灯。
     """
     _empty = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0}
+
+    def _merge_note(extra: str | None) -> str | None:
+        if note and extra:
+            return note + "\n\n" + extra
+        return note or extra
     if not candidates:
         log("  候选池为空，跳过评估")
         # 仍写一份空日报，让"今天没捞到东西"有记录可查，而不是静默无产出
         _write_report([], 0, 0, 0, 0, _empty,
-                      note="今日无候选——检索未捞到文献。")
+                      note=_merge_note("今日无候选——检索未捞到文献。"))
         return {"status": "skipped", "candidates": 0, "top": []}
 
-    # 候选上限：按来源 query 分组、每组取前 EVAL_PER_KW 篇（保持课题覆盖）
-    if len(candidates) > EVAL_MAX:
-        log(f"  候选 {len(candidates)} 篇 > 上限 {EVAL_MAX}，按课题多样性截断")
-        per_query: dict[str, list[dict]] = {}
-        for p in candidates:
-            per_query.setdefault(p.get("_query", "其他"), []).append(p)
-        trimmed: list[dict] = []
-        for q, lst in per_query.items():
-            trimmed.extend(lst[:EVAL_PER_KW])
-        candidates = trimmed[:EVAL_MAX]
-        log(f"  截断后评估 {len(candidates)} 篇")
+    # 候选上限（P4-R2）：轻量词面预筛 + 每 _query 保底 1 篇，
+    # 避免按日期纯截断把高相关候选挤掉，同时把评估耗时压到 <=20 篇
+    candidates, prescreen_stat = dw_prescreen.prescreen(
+        candidates, EVAL_MAX, focus_chlorella=focus_chlorella)
+    if prescreen_stat["applied"]:
+        log(f"  候选 {prescreen_stat['in']} 篇 > 上限 {EVAL_MAX}，"
+            f"预筛剔 {prescreen_stat['dropped']} 篇（按课题多样性保底），"
+            f"截断后评估 {len(candidates)} 篇")
+    else:
+        log(f"  候选 {len(candidates)} 篇 <= 上限 {EVAL_MAX}，全量评估")
 
     sys.path.insert(0, str(LITERATURE / "scripts"))
     try:
@@ -460,13 +687,13 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
     except Exception as e:
         log(f"  ✗ paper_eval 导入失败: {e}")
         _write_report([], len(candidates), 0, 0, 0, _empty,
-                      note=f"评估未进行：paper_eval 导入失败（{str(e)[:80]}）。")
+                      note=_merge_note(f"评估未进行：paper_eval 导入失败（{str(e)[:80]}）。"))
         return {"status": "error", "candidates": len(candidates), "top": []}
 
     if not _ensure_ollama():
         log("  ✗ Ollama 离线，评估跳过（候选已落 inbox，可手动 lit ingest）")
         _write_report([], len(candidates), 0, 0, 0, _empty,
-                      note="评估未进行：Ollama 离线，候选已落 inbox，可手动 lit ingest。")
+                      note=_merge_note("评估未进行：Ollama 离线，候选已落 inbox，可手动 lit ingest。"))
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
     # _ensure_ollama 用 5s 窗口探测 + 最多 60s 拉起；litlib.ollama_alive 只试 3s。
@@ -477,10 +704,10 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
     if probe is not None and not probe():
         log("  ⚠ Ollama 在线但 litlib 探测失败（可能正在换驻模型），评估跳过")
         _write_report([], len(candidates), 0, 0, 0, _empty,
-                      note="评估未进行：Ollama 正在换驻模型，候选已落 inbox，可稍后手动 lit ingest。")
+                      note=_merge_note("评估未进行：Ollama 正在换驻模型，候选已落 inbox，可稍后手动 lit ingest。"))
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
-    log(f"  ▸ 逐篇评估 {len(candidates)} 篇（{EVAL_MODEL_LABEL}，约 {len(candidates) * 25}s，预算 {EVAL_BUDGET_S}s）")
+    log(f"  ▸ 逐篇评估 {len(candidates)} 篇（{_model_label()}，约 {len(candidates) * 25}s，预算 {EVAL_BUDGET_S}s）")
     judged: list[dict] = []
     eval_truncated = False
     t_eval = time.time()
@@ -541,11 +768,28 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
                 r = paper_fetch.fetch_fulltext(src)
             except Exception as e:
                 r = {"ok": False, "error": str(e)[:120]}
+            if not _fulltext_usable(r):
+                r = {"ok": False,
+                     "error": f"获取结果不可用（错误页或过短：{r.get('chars', '?')} 字符）"}
             p["fulltext"] = r
             if r.get("ok"):
                 log(f"    ✓ {src} → {r['chars']} 字符  {r['path']}")
-            else:
-                log(f"    ✗ {src}: {r.get('error', '未知错误')}")
+                continue
+            # EBI 失败（HTTP 500/超时，连续 5 天）且有 DOI：firecrawl 兜底抓
+            # DOI 页面题录，OA 论文也不空手而归（DESIGN.md FR-4）。
+            doi = (p.get("doi") or "").strip()
+            if doi and hasattr(paper_fetch, "_fetch_firecrawl_fallback"):
+                try:
+                    fb = paper_fetch._fetch_firecrawl_fallback("doi:" + doi, p)
+                    if _fulltext_usable(fb):
+                        fb["is_metadata_only"] = True
+                        p["fulltext"] = fb
+                        log(f"    ✓ {src} → EBI 失败，firecrawl 兜底题录 "
+                            f"{fb['chars']} 字符  {fb['path']}")
+                        continue
+                except Exception as fe:
+                    log(f"    ⚠ {src}: firecrawl 兜底也失败: {str(fe)[:80]}")
+            log(f"    ✗ {src}: {r.get('error', '未知错误')}")
 
     # Zotero 入库：所有 keep 篇都归档（用户要求"所有论文放 Zotero"），
     # 全部 keep 入库并写「评估思路」子笔记（用户要求所有论文都要有思路笔记）；
@@ -559,9 +803,10 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
     except Exception as e:
         log(f"  ✗ Zotero 入库失败: {str(e)[:120]}")
 
-    _write_report(top, len(judged), keeps_n, skips_n, unsure_n, zotero)
+    _write_report(top, len(judged), keeps_n, skips_n, unsure_n, zotero, note=note)
     return {"status": "ok", "candidates": len(judged),
             "keeps": keeps_n, "skips": skips_n, "unsure": unsure_n,
+            "prescreen": prescreen_stat, "eval_truncated": eval_truncated,
             "zotero": zotero,
             "top": [{"title": p.get("title", "无标题"),
                      "source": p.get("source", "无来源"),
@@ -600,7 +845,9 @@ def _source_to_identifier(source: str) -> str | None:
 
 
 def _zotero_running() -> bool:
-    """探测 Zotero MCP 23120 是否在线（轻量：尝试 get_libraries）。"""
+    """探测 Zotero MCP 23120 是否在线（端口先筛，再做 get_libraries 只读探测）。"""
+    if not _zotero_port_open():
+        return False
     try:
         _mcp_call("get_libraries", {}, retries=0)
         return True
@@ -610,16 +857,36 @@ def _zotero_running() -> bool:
 
 def _start_zotero() -> bool:
     """启动 Zotero 桌面端（不依赖 09:55 的 DailyPaper-Zotero-Start 任务）。"""
+    global _ZOTERO_WARM_STARTED
     if not ZOTERO_EXE.is_file():
         log(f"  ✗ 找不到 Zotero: {ZOTERO_EXE}")
         return False
     try:
         subprocess.Popen([str(ZOTERO_EXE)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _ZOTERO_WARM_STARTED = True
         return True
     except Exception as e:
         log(f"  ✗ 启动 Zotero 失败: {e}")
         return False
+
+
+def _warm_zotero_if_down() -> None:
+    """检索阶段开始前预热 Zotero：借评估的 10+ 分钟覆盖 MCP 插件冷启动。
+
+    12-24 实测：Zotero 19:15:42 启动，19:40:55 体检仍 down，数小时后才就绪；
+    固定 120s 等待窗口注定失败。提前启动一次（不新增常驻服务、不注册自启），
+    让检索与评估自然成为冷启动缓冲期。异常一律吞掉，不阻断主流程。
+    """
+    global _ZOTERO_WARM_STARTED
+    try:
+        if _ZOTERO_WARM_STARTED or _zotero_running():
+            return
+        log("  ▸ 提前预热 Zotero（借检索/评估窗口等 MCP 插件就绪）")
+        if _start_zotero():
+            _ZOTERO_WARM_STARTED = True
+    except Exception as e:
+        log(f"  ⚠ Zotero 预热异常（不阻断）: {type(e).__name__}: {str(e)[:80]}")
 
 
 # _ZOTERO_MCP_CALL 与 ZOTERO_EXE 在文件头部随 bases 一起定义
@@ -630,57 +897,151 @@ def _mcp_call(name: str, args: dict, retries: int = 2) -> dict:
 
     退避与 paper_fetch._get 的 8/16/24s 同构——线性增长而非固定 20s，
     给 MCP 服务端更多恢复时间。retries 默认 2（共 3 次尝试）。
+
+    2026-12-22 加固：
+    - 子进程超时 300s → 120s（内层 urllib 超时就是 60s，300s 只会让半死状态
+      每次白等 5 分钟）；
+    - 进程级失败耗尽重试后置 _MCP_DOWN，本轮后续调用快速失败，交给调用方
+      的熔断把条目落进失败队列（避免整轮被 8 篇 × 16 分钟拖成小时级）。
+
+    2026-12-25（GitHub 模式借鉴）：
+    - OPEN 冷却 180s 后放行 1 次 HALF_OPEN 探测，成功即恢复（gobreaker）；
+    - 退避改为有上限的指数抖动，单次调用总预算 160s 封顶（tenacity / arxiv-mcp-server）。
     """
+    global _MCP_DOWN, _MCP_OPENED_AT, _MCP_HALF_OPEN_PROBE
+    half_open = False
+    if _MCP_DOWN:
+        if not _mcp_breaker_allow_probe():
+            raise RuntimeError("MCP 本轮已熔断（前一次调用耗尽重试），跳过后续调用")
+        half_open = True
+    attempts = 1 if half_open else retries + 1
+    t0 = time.monotonic()
     last: Exception | None = None
-    for attempt in range(retries + 1):
-        proc = subprocess.run(
-            [str(WB_PY), str(_ZOTERO_MCP_CALL), name, json.dumps(args)],
-            capture_output=True, text=True, timeout=300, encoding="utf-8",
-        )
-        if proc.returncode != 0:
-            # mcp_call.py 零异常处理：HTTPError/连接拒绝全以 traceback 进 stderr。
-            # 截断 200 字会丢掉真正原因（日志里常见截断的 traceback），放宽到 300。
-            last = RuntimeError((proc.stderr or proc.stdout).strip()[:300])
-            if attempt < retries:
-                time.sleep(20 * (attempt + 1))   # 20s → 40s → 60s
-                continue
-            raise last
+    trip = False
+    for attempt in range(attempts):
+        remain = MCP_CALL_BUDGET_S - (time.monotonic() - t0)
+        if remain <= 5:
+            last = RuntimeError("MCP 调用总预算耗尽")
+            trip = True
+            break
+        timeout = min(120, int(remain))
         try:
-            return json.loads(proc.stdout)
-        except ValueError as e:
-            # mcp_call.py 的 SSE 拼接缺陷：无 data 行 / 多事件粘连 / 200 HTML
-            # 都会让 stdout 不是单个合法 JSON。视为一次失败，退避重试；耗尽再抛。
-            last = RuntimeError("MCP 返回非 JSON: " + str(e)[:120])
-            if attempt < retries:
-                time.sleep(20 * (attempt + 1))
-                continue
-            raise last
-    raise last  # unreachable
+            proc = subprocess.run(
+                [str(WB_PY), str(_ZOTERO_MCP_CALL), name, json.dumps(args)],
+                capture_output=True, text=True, timeout=timeout, encoding="utf-8",
+            )
+        except subprocess.TimeoutExpired:
+            last = RuntimeError(f"MCP 子进程超时（{timeout}s）")
+            trip = True
+        else:
+            if proc.returncode != 0:
+                # mcp_call.py 零异常处理：HTTPError/连接拒绝全以 traceback 进 stderr。
+                # 只截前 300 字往往只剩 traceback 头，改提真正异常行。
+                last = RuntimeError(_mcp_error_brief(proc.stderr or proc.stdout))
+                trip = True
+            else:
+                try:
+                    result = json.loads(proc.stdout)
+                except ValueError as e:
+                    # mcp_call.py 的 SSE 拼接缺陷：无 data 行 / 多事件粘连 / 200 HTML
+                    # 都会让 stdout 不是单个合法 JSON。视为一次失败，退避重试；
+                    # 沿用旧语义：非 JSON 不触发熔断。
+                    last = RuntimeError("MCP 返回非 JSON: " + str(e)[:120])
+                    trip = False
+                else:
+                    if half_open:
+                        _MCP_HALF_OPEN_PROBE = False
+                        _MCP_DOWN = False
+                        log("  ✓ MCP 半开探测成功，熔断恢复")
+                    return result
+        if half_open or attempt == attempts - 1:
+            break
+        wait = _mcp_backoff(attempt)
+        if (time.monotonic() - t0) + wait >= MCP_CALL_BUDGET_S:
+            break
+        time.sleep(wait)
+    if half_open:
+        _MCP_HALF_OPEN_PROBE = False
+        _MCP_OPENED_AT = time.monotonic()
+        log(f"  ✗ MCP 半开探测失败，重新熔断: {str(last)[:80]}")
+    elif trip and last is not None:
+        _MCP_DOWN = True
+        _MCP_OPENED_AT = time.monotonic()
+    raise last or RuntimeError("MCP 调用失败（原因未知）")
 
 
-def _zotero_existing_ids(collection_key: str = "6EJMDI2M") -> set[str]:
-    """拉取 Zotero 分类现有 DOI/PMID/PMCID（大写），供检索阶段前置去重。
-    失败返回空集合，不阻塞主流程——入库时 _zotero_add 还有一层去重兜底。
+def _zotero_tree_identifiers(collection_key: str = "6EJMDI2M") -> tuple[set[str], int, int]:
+    """递归拉取 Zotero 分类树（含日期/主题/方向子分类）的 DOI/PMID/PMCID。
+
+    2026-12-25 实测：父分类 6EJMDI2M 直接条目仅 94 条 / 97 标识，而整棵子树
+    有 67 个分类 / 1108 条 / 355 标识；只读父分类会让已归入子分类的老论文
+    逃过前置去重，被重复评估约 10 分钟且入库时全返回 exists。
+    限制深度 3 / 最多 160 次调用（12-25 实测全树 67 类 ≈134 次、23s；
+    旧上限 80 次会在第 40 类截断，漏掉后 27 类），异常不阻断。
     """
-    existing: set[str] = set()
-    try:
-        r0 = _mcp_call("get_collection_items",
-                       {"collectionKey": collection_key, "limit": 500})
-        content0 = (r0.get("result", {}) or {}).get("content") or [{}]
-        text0 = content0[0].get("text", "[]") if content0 else "[]"
-        items = json.loads(text0) if isinstance(text0, str) else []
-        if isinstance(items, list):
+    seen: set[str] = set()
+    idents: set[str] = set()
+    items_total = 0
+    calls = 0
+
+    def _walk(key: str, depth: int) -> None:
+        nonlocal items_total, calls
+        if key in seen or depth > 3 or calls >= 160:
+            return
+        seen.add(key)
+        try:
+            r = _mcp_call("get_collection_items", {"collectionKey": key, "limit": 500})
+            calls += 1
+            content = (r.get("result", {}) or {}).get("content") or [{}]
+            text = content[0].get("text", "[]") if content else "[]"
+            if not isinstance(text, str):
+                log(f"  ⚠ 去重响应结构异常（text 非 str: {type(text).__name__}），退化为 skipExisting")
+                items: list = []
+            else:
+                items = json.loads(text)
+            if not isinstance(items, list):
+                items = []
+            items_total += len(items)
             for it in items:
                 if not isinstance(it, dict):
                     continue
                 for k in ("DOI", "PMID", "PMCID"):
                     v = (it.get(k) or "").strip().upper()
                     if v:
-                        existing.add(v)
-        log(f"  ▸ 前置去重：Zotero「文献雷达」已有 {len(existing)} 个标识")
+                        idents.add(v)
+            rs = _mcp_call("get_subcollections", {"collectionKey": key})
+            calls += 1
+            subs = json.loads((rs.get("result", {}) or {}).get("content", [{}])[0].get("text", "[]"))
+            if isinstance(subs, list):
+                for s in subs:
+                    if isinstance(s, dict) and s.get("key"):
+                        _walk(s["key"], depth + 1)
+        except Exception:
+            # 单个子分类失败不拖垮整体；父分类已采到的标识保留
+            pass
+
+    _walk(collection_key, 0)
+    return idents, len(seen), items_total
+
+
+def _zotero_existing_ids(collection_key: str = "6EJMDI2M") -> set[str]:
+    """拉取 Zotero 分类树现有 DOI/PMID/PMCID（大写），供检索阶段前置去重。
+    成功时刷新本地缓存；失败退回缓存（而非空集合），避免 MCP down 时重复评估
+    已在库论文。缓存为空则退化为入库时去重兜底，不阻塞主流程。
+    """
+    cached = _load_zotero_seen_cache()
+    try:
+        existing, n_cols, n_items = _zotero_tree_identifiers(collection_key)
+        if existing:
+            _save_zotero_seen_cache(existing)
+            log(f"  ▸ 前置去重：Zotero 分类树 {n_cols} 类 / {n_items} 条 → "
+                f"{len(existing)} 个标识（本地缓存已刷新）")
+            return existing
+        log(f"  ⚠ 前置去重拉取为空，改用本地缓存 {len(cached)} 个标识")
+        return cached
     except Exception as e:
-        log(f"  ⚠ 前置去重拉取失败（入库时仍会去重）: {str(e)[:80]}")
-    return existing
+        log(f"  ⚠ 前置去重拉取失败，改用本地缓存 {len(cached)} 个标识: {_mcp_error_brief(str(e), 160)}")
+        return cached
 
 
 def _parse_updated_date(dates: str):
@@ -993,27 +1354,64 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
     走模块级 _mcp_call（subprocess 调 mcp_call.py）；Zotero 未启动时
     自动拉起，拉不起才降级 skipped，不阻塞主流程。
     """
-    result = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0, "topics": 0}
+    # outage/queued 让日报与退出码能区分「MCP 整体不可用」与「本来无入库」，
+    # 避免 12-24 那种 ok=0/failed=0/skipped=13 却打绿灯、rc=0 的静默降级。
+    result = {"ok": 0, "imported": 0, "exists": 0, "failed": 0, "skipped": 0,
+              "notes": 0, "topics": 0, "outage": False, "queued": 0}
+    _reset_mcp_breaker()   # 熔断状态按「一次入库流程」为界，不跨轮/不跨用例残留
+
+    def _enqueue_all(reason: str) -> None:
+        """MCP 整体不可用：未入库的 keep 落失败队列，标记 outage（不静默丢失）。
+
+        用本地标识缓存先剔除已在库条目，避免像 12-24 那样把 13 篇已存在文献
+        重复入队、次日补入时再逐条返回 exists 的空转。
+        """
+        pending = _pending_load()
+        known = _load_zotero_seen_cache()
+        n = 0
+        for p in top:
+            ident = p.get("ident") or _source_to_identifier(p.get("source", ""))
+            if not ident:
+                continue
+            val = ident.split(":", 1)[1].strip().upper()
+            if val in known:
+                continue
+            before = len(pending)
+            _pending_enqueue(pending, ident, p)
+            n += len(pending) - before
+        _pending_save(pending)
+        result["outage"] = True
+        result["queued"] += n
+        log(f"  ⚠ {reason}：{n} 篇 keep 已入失败队列（可用 --flush-pending 补入）")
 
     if not _ZOTERO_MCP_CALL.is_file():
         log(f"  ✗ 找不到 Zotero MCP 调用脚本: {_ZOTERO_MCP_CALL}")
+        _enqueue_all("MCP 脚本缺失")
         result["skipped"] = len(top)
         return result
     if not _zotero_running():
-        # Zotero 未启动：先尝试自己拉起（用户要求 daily_watch 不依赖 09:55 任务）
-        log("  ▸ Zotero 未启动，尝试拉起...")
-        if _start_zotero():
-            for _ in range(24):   # 最多等 120s（实测冷启动 + MCP 插件加载约 70-90s）
+        # Zotero 未启动：预热阶段可能已拉起过一次，避免重复 Popen
+        if not _ZOTERO_WARM_STARTED:
+            log("  ▸ Zotero 未启动，尝试拉起...")
+            launched = _start_zotero()
+        else:
+            launched = True
+        # 自适应等待：12-24 实测冷启动 + MCP 插件就绪 >25 分钟，旧 120s 过短；
+        # 放宽到 300s（60×5s），借前面检索/评估时间可显著缩短实际等待。
+        if launched:
+            for i in range(60):
                 time.sleep(5)
                 if _zotero_running():
-                    log("  ✓ Zotero 已就绪")
+                    log(f"  ✓ Zotero 已就绪（等待 {(i + 1) * 5}s）")
                     break
             else:
-                log("  ✗ Zotero 拉起后 120s 仍不可用，跳过入库")
+                log("  ✗ Zotero 拉起后 300s 仍不可用，跳过入库")
+                _enqueue_all("Zotero 拉起超时")
                 result["skipped"] = len(top)
                 return result
         else:
             log("  ✗ Zotero 拉起失败，跳过入库")
+            _enqueue_all("Zotero 拉起失败")
             result["skipped"] = len(top)
             return result
 
@@ -1021,28 +1419,14 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
     #（add_by_identifier 的 skipExisting 在连续调用时不可靠，实测会产生重复条目）
     existing: set[str] = set()
     try:
-        r0 = _mcp_call("get_collection_items", {"collectionKey": collection_key, "limit": 500})
-        # result.content[0].text 结构不保证：MCP 异常时 content 可能缺/text 非字符串。
-        # 先校验结构再 json.loads，避免 ValueError 被外层吞成"退化为 skipExisting"
-        # 却不知是网络故障还是结构变化。
-        content0 = (r0.get("result", {}) or {}).get("content") or [{}]
-        text0 = content0[0].get("text", "[]") if content0 else "[]"
-        if isinstance(text0, str):
-            items = json.loads(text0)
-        else:
-            log(f"  ⚠ 去重响应结构异常（text 非 str: {type(text0).__name__}），退化为 skipExisting")
-            items = []
-        if isinstance(items, list):
-            for it in items:
-                if not isinstance(it, dict):
-                    continue
-                for k in ("DOI", "PMID", "PMCID"):
-                    v = (it.get(k) or "").strip().upper()
-                    if v:
-                        existing.add(v)
+        existing, n_cols, n_items = _zotero_tree_identifiers(collection_key)
+        if existing:
+            _save_zotero_seen_cache(existing)
+            log(f"  ▸ 分类树去重：{n_cols} 类 / {n_items} 条 → {len(existing)} 个标识")
     except Exception as e:
-        log(f"  ⚠ 去重拉取失败，退化为 skipExisting: {str(e)[:80]}")
-        existing = set()   # 去重失败不阻塞，退化为 skipExisting
+        existing = _load_zotero_seen_cache()
+        log(f"  ⚠ 去重拉取失败，改用本地缓存 {len(existing)} 个标识 + skipExisting: "
+            f"{_mcp_error_brief(str(e), 160)}")
 
     # 按日期子分类归档：「文献雷达 > YYYY-MM-DD」，查/建子分类（parentCollection 参数）
     today_str = datetime.datetime.now().strftime("%Y-%m-%d")
@@ -1080,8 +1464,12 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
         # ident 形如 "doi:xxx"/"pmid:xxx"，取冒号后的值与已有标识比对
         val = ident.split(":", 1)[1].strip().upper()
         if val in existing:
-            log(f"    = {ident} → 已在库中，跳过")
+            # 12-25 12:00 轮实测：这里原只加 ok 不加 exists，导致
+            #「ok=4 / imported=0 / exists=0」既非新增也非已在库，日报误打绿灯。
             result["ok"] += 1
+            result["exists"] += 1
+            _pending_remove(pending, ident)  # 队列条目确认已在库，移出队列
+            log(f"    = {ident} → 已在库中，跳过")
             continue
         try:
             r = _mcp_call("add_by_identifier", {
@@ -1097,6 +1485,10 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
             status = results[0].get("status", "?") if results else "?"
             if status in ("imported", "duplicate", "existing", "exists"):
                 result["ok"] += 1
+                if status == "imported":
+                    result["imported"] += 1
+                else:
+                    result["exists"] += 1
                 _pending_remove(pending, ident)  # 补入成功，移出队列
                 log(f"    ✓ {ident} → {status}")
                 # 主题归类：归入对应主题子分类（与早路一致）。
@@ -1122,6 +1514,7 @@ def _zotero_add(top: list[dict], collection_key: str = "6EJMDI2M",
                 fb_key = _zotero_write_fallback(p, target_key or collection_key)
                 if fb_key:
                     result["ok"] += 1
+                    result["imported"] += 1   # 兜底建条目属于真实新增
                     _pending_remove(pending, ident)  # 兜底成功，移出队列
                     log(f"    ✓ {ident} → write_item 兜底成功（{fb_key}）")
                     # 兜底入库的条目同样归入主题子分类
@@ -1182,7 +1575,7 @@ def _write_thought_note(item_key: str | None, paper: dict) -> bool:
     note = [
         f"# 评估思路 · {today}",
         "",
-        f"**判定**: {j.get('verdict', '?').upper()}（{EVAL_MODEL_LABEL} 逐篇评估）",
+        f"**判定**: {j.get('verdict', '?').upper()}（{_model_label()} 逐篇评估）",
         "",
         f"## 创新点",
         j.get("novelty", "—"),
@@ -1559,6 +1952,8 @@ def run_openalex_generic(keywords: list[str], size: int,
 
     all_candidates: list[dict] = []
     failed_keywords: list[str] = []
+    http_stat = {"ok": 0, "429": 0, "error": 0}
+    budget_out = False
 
     def inv_to_abstract(inv: dict | None) -> str:
         """OpenAlex 的 abstract_inverted_index 还原成正文；无摘要标注。"""
@@ -1574,7 +1969,13 @@ def run_openalex_generic(keywords: list[str], size: int,
         except Exception:
             return "（无摘要）"
 
+    # P4：复用 P3-1 的统一 HTTP 韧性层（标准库，零新增依赖），对齐 OpenAlex
+    # 官方 429 语义：读 Retry-After / reason，指数退避抖动，按 host 自适应限速
+    # 与熔断。12-25 12:00 轮裸 urlopen + 固定 2s 重试导致 10 词中 7 词 429。
     for kw in keywords:
+        if budget_out:
+            failed_keywords.append(kw)
+            continue
         params = {
             "search": kw,
             # 上界卡到今天：OpenAlex 有预印本提前标注未来 publication_date（实测 2027）
@@ -1583,20 +1984,32 @@ def run_openalex_generic(keywords: list[str], size: int,
                        f"to_publication_date:{datetime.date.today().isoformat()}"),
             "sort": "publication_date:desc",
             "per-page": str(size),
-            "mailto": "workbuddy-dailywatch@example.com",  # OpenAlex 礼貌池标识
+            "select": "id,doi,ids,title,display_name,publication_date,"
+                      "authorships,abstract_inverted_index",  # OpenAlex 官方最佳实践
+            "mailto": harvest_http._contact_email(),  # 环境变量统一入口；默认占位
         }
         url = "https://api.openalex.org/works?" + urllib.parse.urlencode(params)
         data = None
         last_err = ""
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(url, timeout=20) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                break
-            except Exception as e:
-                last_err = f"{type(e).__name__}: {str(e)[:100]}"
-                if attempt < 2:
-                    time.sleep(2)
+        try:
+            raw = harvest_http.fetch(url, timeout=20, connect_timeout=6, retries=2,
+                                     policy=harvest_http.POLICY)
+            data = json.loads(raw.decode("utf-8"))
+            http_stat["ok"] += 1
+        except harvest_http.FetchError as e:
+            if e.status == 429:
+                http_stat["429"] += 1
+            else:
+                http_stat["error"] += 1
+            last_err = f"{e.reason}" + (f"（Retry-After={e.retry_after:.0f}s）"
+                                        if e.retry_after else "")
+            # 当日预算耗尽 / host 已熔断：剩余关键词不再逐词白试，如实记入失败词
+            if e.reason in ("daily_budget",) or str(e.reason).startswith("cooldown:"):
+                budget_out = True
+                log(f"  ⚠ OpenAlex 限流熔断（{e.reason}），剩余关键词跳过")
+        except Exception as e:
+            http_stat["error"] += 1
+            last_err = f"{type(e).__name__}: {str(e)[:100]}"
         if data is None:
             failed_keywords.append(kw)
             log(f"    ✗ OpenAlex「{kw[:24]}」失败（{last_err}）")
@@ -1641,7 +2054,8 @@ def run_openalex_generic(keywords: list[str], size: int,
     return {"status": "ok" if all_candidates else "error",
             "candidates": len(all_candidates),
             "_candidates": all_candidates,
-            "failed_keywords": failed_keywords}
+            "failed_keywords": failed_keywords,
+            "http": http_stat}
 
 
 def run_firebridge(keywords: list[str], size: int,
@@ -1765,6 +2179,18 @@ def save_state(state: dict) -> None:
     _os.replace(tmp, final)
 
 
+# --- P4 结构化遥测与回归预警（薄 wrapper，实现见 dw_telemetry.py）-----------------
+
+def _metrics_record(state: dict, duration_s: float) -> dict:
+    return dw_telemetry.metrics_record(state, duration_s)
+
+
+def _append_metrics(state: dict, duration_s: float) -> list[str]:
+    """注入当前 METRICS_FILE 与 log，保持既有单测 patch 口径不变。"""
+    return dw_telemetry.append_metrics(state, duration_s, METRICS_FILE,
+                                       datetime.date.today(), log)
+
+
 def prune_old_logs() -> None:
     """P2-1 日志轮转：90 天前的日志移入回收站（可恢复）。
 
@@ -1823,11 +2249,62 @@ def main() -> None:
                     help="追加 PubScholar 小球藻中文文献专项（Playwright 无头检索，需配合 --recent-days）")
     ap.add_argument("--prefer-english", action="store_true",
                     help="精选时英文文献优先于中文（仅影响 Top 全文与日报排序，中文仍照常入库）")
+    ap.add_argument("--flush-pending", action="store_true",
+                    help="只补入 pending_zotero.json 失败队列，不跑检索/评估/日报")
+    ap.add_argument("--review-ident", metavar="DOI/PMID",
+                    help="登记评估误判的文献标识（写 eval_review.jsonl）")
+    ap.add_argument("--review-decision", choices=["keep", "skip", "unsure"],
+                    help="人工判定：配合 --review-ident")
+    ap.add_argument("--review-reason", default="", help="误判原因（>=3 篇同类原因生成候选规则）")
+    ap.add_argument("--review-title", default="", help="文献标题（可选，便于人工回看）")
+    ap.add_argument("--review-summary", action="store_true",
+                    help="只读查看人工复核账本统计与候选规则")
     args = ap.parse_args()
 
+    # 人工复核账本：纯本地轻量读写，不跑检索/评估，无需拿进程锁
+    review_ledger = (STATE_DIR / "eval_review.jsonl").resolve()
+    if args.review_summary:
+        print(json.dumps(dw_review.summarize(review_ledger), ensure_ascii=False, indent=2))
+        sys.exit(0)
+    if args.review_ident or args.review_decision or args.review_reason:
+        try:
+            res = dw_review.record_review(review_ledger, args.review_ident or "",
+                                          args.review_decision or "", args.review_reason,
+                                          args.review_title)
+        except ValueError as e:
+            print(f"✗ {e}", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        sys.exit(0)
+
+    # 进程互斥：并行实例会交错写日志、覆盖 state、重复入库。拿不到锁静默让路
+    # （退出码 0，调度器不告警），日志留一句供人工排查。
+    lock_fh = _acquire_lock()
+    if lock_fh is None:
+        log("=" * 50)
+        log("已有实例运行（锁被占用），本次退出。")
+        sys.exit(0)
+
     log("=" * 50)
-    log(f"WorkBuddy 定时任务 daily_watch 启动（dry_run={args.dry_run}）")
+    log(f"WorkBuddy 定时任务 daily_watch 启动（dry_run={args.dry_run}, "
+        f"flush_pending={args.flush_pending}）")
+    _reset_mcp_breaker()   # 每轮复位：上一轮的 MCP 故障不该拖累这一轮
+    _t0 = time.monotonic()
     prune_old_logs()
+
+    # 失败队列补入模式：MCP 恢复后分钟级补账，不必等下一轮完整评估
+    if args.flush_pending:
+        pending = _pending_load()
+        log(f"  ▸ 失败队列补入模式：当前 {len(pending)} 篇")
+        if not pending:
+            log("  队列为空，无需补入")
+            sys.exit(0)
+        _warm_zotero_if_down()
+        zr = _zotero_add(pending, note_only_top=0)
+        left = _pending_load()
+        log(f"  补入完成：ok={zr['ok']} failed={zr['failed']} skipped={zr['skipped']} "
+            f"topics={zr['topics']} outage={zr.get('outage')} 队列剩余 {len(left)} 篇")
+        sys.exit(2 if (zr.get("failed", 0) > 0 or zr.get("outage")) else 0)
 
     state: dict = {
         "task": "daily_watch",
@@ -1836,6 +2313,8 @@ def main() -> None:
     }
 
     if not args.dry_run:
+        # 检索前预热 Zotero：让 MCP 插件冷启动与 10+ 分钟的检索/评估重叠
+        _warm_zotero_if_down()
         try:
             keywords = load_keywords()
             cfg = json.loads(RADAR_JSON.read_text(encoding="utf-8"))
@@ -1889,6 +2368,10 @@ def main() -> None:
                     oa_failed + searched.get("failed_keywords", [])))
             else:
                 searched = dict(oa)
+                searched["openalex"] = {
+                    "status": oa["status"], "candidates": oa["candidates"],
+                    "failed_keywords": oa_failed, "http": oa.get("http", {}),
+                }
                 searched["firecrawl"] = {"status": "skipped",
                                          "reason": "OpenAlex 主路候选充足"}
             # candidates 已是「OpenAlex 主路 + firecrawl 补充（若触发）」的合并列表，
@@ -1935,7 +2418,12 @@ def main() -> None:
                 # 中文论文 date 常只有年份精度，过不了「近 N 天」过滤，故在增量过滤
                 # 之后单独做 Zotero 去重再追加——只补新条目，不干扰上面的主路逻辑。
                 if args.pubscholar:
+                    # 间歇性失败率约 50%（Playwright 拦截不到响应），失败重试一次
                     pub = run_pubscholar()
+                    if pub["status"] == "error":
+                        log("    ↻ PubScholar 失败，15s 后重试一次")
+                        time.sleep(15)
+                        pub = run_pubscholar()
                     pub_added = 0
                     seen_pub = {k for p in candidates if (k := _source_key(p))}
                     for p in pub["_candidates"]:
@@ -1975,10 +2463,19 @@ def main() -> None:
                 log("  精选焦点：小球藻 keep 优先（不足时用其他 keep 补足）")
             if args.prefer_english:
                 log("  精选焦点：英文文献优先于中文（中文仍照常评估入库，仅 Top 排序靠后）")
+            n_kw = max(1, len(keywords))
+            oa_fail = len(searched.get("failed_keywords") or [])
+            _search_note = None
+            if oa_fail >= 3 or oa_fail >= 0.3 * n_kw:
+                _search_note = (
+                    f"> ⚠️ **检索部分失败**：{n_kw} 个雷达关键词中有 {oa_fail} 个未取回候选"
+                    "（多为 OpenAlex 429 限流），本轮候选池与 Top 可能不完整；"
+                    "详见状态文件 search.failed_keywords，可稍后补跑。")
             state["eval"] = _eval_and_report(
                 candidates, top_limit=TOP_LIMIT,
                 focus_chlorella=args.focus_chlorella,
-                prefer_english=args.prefer_english)
+                prefer_english=args.prefer_english,
+                note=_search_note)
 
             # ingest：评估后才入库（评估过程可能已 warm Ollama）
             if candidates:
@@ -2003,29 +2500,47 @@ def main() -> None:
     failed_kws = state.get("search", {}).get("failed_keywords", []) or []
     state["summary"] = (f"health={h}, search={s}, "
                         f"eval={e.get('status', '?')}(keep×{keeps}, top{top_n})")
+    # 失败明细进 summary：看板一眼看到哪个环节挂了，不用翻日志（DESIGN.md FR-6）
+    pub = state.get("search", {}).get("pubscholar") or {}
+    if pub.get("status") not in (None, "ok"):
+        state["summary"] += f", pubscholar={pub['status']}"
+    zr = e.get("zotero", {}) if isinstance(e, dict) else {}
+    z_failed = zr.get("failed", 0)
+    if z_failed:
+        state["summary"] += f", zotero=failed:{z_failed}"
+    if zr.get("outage"):
+        state["summary"] += f", zotero=outage:queued{zr.get('queued', 0)}"
+    if "imported" in zr:
+        state["summary"] += f", zotero=new:{zr['imported']},exists:{zr.get('exists', 0)}"
     if failed_kws:
         # 检索有批次挂掉时，把补跑命令直接写进汇总与日报——否则失败关键词
         # 只存在 state.json 里，人看汇总行根本不知道今天少了哪些课题。
         rerun = "lit search " + " ".join(failed_kws[:6])
-        state["summary"] += f"｜补跑: {rerun}{'…' if len(failed_kws) > 6 else ''}"
+        state["summary"] += (f", search=partial:{len(failed_kws)}"
+                             f"｜补跑: {rerun}{'…' if len(failed_kws) > 6 else ''}")
         log(f"  ⚠ 检索失败关键词 {len(failed_kws)} 个：{' '.join(failed_kws[:8])}"
             f"{'…' if len(failed_kws) > 8 else ''}")
         # 评估结果若为空，日报补一句补跑提示
         if not e.get("top"):
             _append_rerun_hint(failed_kws)
-    save_state(state)
+    # --dry-run 是冒烟体检，不得覆盖最近一次真实运行结果的状态文件
+    if not args.dry_run:
+        _append_metrics(state, time.monotonic() - _t0)
+        save_state(state)
     log(f"汇总：{state['summary']}")
     log("done")
-    # 退出码：健康异常/检索报错=1；Zotero 入库有失败=2（静默失败不再被结果码 0 掩盖）
-    zr = e.get("zotero", {}) if isinstance(e, dict) else {}
-    if zr.get("failed", 0) > 0:
+    # 退出码：健康异常/检索报错=1；Zotero 入库失败或整体不可用=2
+    # （含 outage：12-24 那种 ok=0/failed=0/skipped=13 不再被结果码 0 掩盖）
+    if zr.get("failed", 0) > 0 or zr.get("outage"):
         rc = 2
     elif h != "error" and s not in ("error",):
         rc = 0
     else:
         rc = 1
     if rc == 2:
-        log(f"⚠ 退出码 2：Zotero 入库失败 {zr['failed']} 篇（已入失败队列，次日补入）")
+        log(f"⚠ 退出码 2：Zotero 入库失败 {zr.get('failed', 0)} 篇"
+            + (f" / MCP 不可用，{zr.get('queued', 0)} 篇已入队列" if zr.get("outage") else "")
+            + "（已入失败队列，可用 --flush-pending 补入）")
     sys.exit(rc)
 
 

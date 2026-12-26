@@ -11,6 +11,7 @@
     python -m unittest test_workbench -v
     python test_workbench.py
 """
+import datetime
 import json
 import os
 import tempfile
@@ -284,6 +285,225 @@ class TestLoopbackOnly(unittest.TestCase):
         self.assertNotIn("拒绝启动", out)
         self.assertIsNone(code)   # 正常启动路径不 SystemExit
         self.assertTrue(server.serve_forever.called)
+
+
+class TestOpsCommandCenter(unittest.TestCase):
+    """2026-12-25 运行指挥台：空数据不崩、逾期顺延、动作白名单与路径白名单。"""
+
+    def _empty_data_layer(self):
+        return {"sqlite": {"available": False, "tables": {}, "size": 0},
+                "meta_run": None, "filter_stats": {}, "source_stat": {}, "outcome": {},
+                "review": {"total": 0, "applied": 0, "dedup": 0},
+                "lock": {"present": False, "held": False, "age_hours": None, "since": ""},
+                "error": ""}
+
+    def test_snapshot_empty_state(self):
+        with mock.patch.object(workbench, "_read_json_quiet", return_value=None), \
+                mock.patch.object(workbench, "_ops_quarantine_cards", return_value=[]), \
+                mock.patch.object(workbench, "_ops_data_layer", side_effect=self._empty_data_layer):
+            snap = workbench.ops_snapshot({})
+        self.assertEqual(snap["today"][0]["id"], "all_clear")
+        self.assertEqual(snap["telemetry"]["history"], [])
+        self.assertEqual(snap["quarantine"]["cards"], [])
+
+    def test_snapshot_overdue_rollover(self):
+        yesterday = (datetime.date.today() - datetime.timedelta(days=2)).isoformat() + "T12:00:00"
+        states = {
+            "pending_zotero.json": {"items": [{"title": "a"}]},
+            "daily_watch_state.json": {
+                "run_at": yesterday,
+                "health": {"status": "unhealthy"},
+                "search": {"status": "ok"},
+                "eval": {"zotero": {"outage": True, "failed": 1, "queued": 1}},
+            },
+        }
+        with mock.patch.object(workbench, "_read_json_quiet",
+                               side_effect=lambda p, *a, **k: states.get(os.path.basename(p))), \
+                mock.patch.object(workbench, "_ops_quarantine_cards", return_value=[]), \
+                mock.patch.object(workbench, "_ops_data_layer", side_effect=self._empty_data_layer):
+            snap = workbench.ops_snapshot({})
+        ids = {i["id"] for i in snap["today"]}
+        self.assertIn("pending_zotero", ids)
+        self.assertIn("daily_watch", ids)
+        dw = next(i for i in snap["today"] if i["id"] == "daily_watch")
+        self.assertTrue(dw["overdue"])
+        self.assertEqual(dw["severity"], "danger")
+        self.assertIn("已顺延 2 天", dw["detail"])
+
+    def test_action_whitelist(self):
+        self.assertFalse(workbench.ops_action({"action": "drop_database"})["ok"])
+
+    def test_review_path_traversal_rejected(self):
+        for bad in ("../../evil.md", "C:/Windows/win.ini", "../2026/foo.md"):
+            res = workbench.ops_action({"action": "review", "card_id": bad,
+                                        "decision": "move_back"})
+            self.assertFalse(res["ok"], bad)
+
+    def test_review_dry_run_default(self):
+        with mock.patch.object(workbench, "_ops_audit") as aud, \
+                mock.patch("pathlib.Path.is_file", return_value=True), \
+                mock.patch("quality_gate.review_decision", return_value={"title": "t", "applied": False}) as rd:
+            res = workbench.ops_action({"action": "review", "card_id": "2026-12-24/test.md",
+                                        "decision": "move_back"})
+        self.assertTrue(res["ok"])
+        rd.assert_called_once()
+        self.assertFalse(rd.call_args.kwargs["apply"])
+        aud.assert_called_once()
+
+    def test_flush_pending_empty_queue(self):
+        with mock.patch.object(workbench, "_read_json_quiet", return_value={"items": []}), \
+                mock.patch.object(workbench.subprocess, "run") as run:
+            res = workbench.ops_action({"action": "flush_pending"})
+        self.assertTrue(res["ok"])
+        self.assertIn("队列为空", res["message"])
+        run.assert_not_called()
+
+    def test_inventory_summary_parses_kpi(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "全任务成果清单.html").write_text(
+                '<div class="kpi"><div class="n">442</div><div class="l">文献总数（去重后）</div></div>'
+                '<div class="kpi"><div class="n">188</div><div class="l">带 PDF 全文</div></div>'
+                '<div class="kpi"><div class="n">254</div><div class="l">仅元数据（无 PDF）</div></div>'
+                '<div class="kpi"><div class="n">6</div><div class="l">覆盖主题方向</div></div>'
+                '<div class="note">本次检出 3 组「同标题不同 DOI」条目</div>', encoding="utf-8")
+            with mock.patch.object(workbench._wp, "DEST_ROOT", Path(td)):
+                inv = workbench._ops_inventory_summary()
+        self.assertEqual(inv["total"], 442)
+        self.assertEqual(inv["pdf"], 188)
+        self.assertEqual(inv["meta_only"], 254)
+        self.assertEqual(inv["directions"], 6)
+        self.assertEqual(inv["same_title_multi_doi"], 3)
+
+    def test_import_and_reset_backup_state(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sp = root / "state.json"
+            sp.write_text(json.dumps({"current": "默认", "projects": {
+                "默认": {"stages": {"s1": True}, "saved_at": 1}}}), encoding="utf-8")
+            with mock.patch.object(workbench, "STATE_PATH", str(sp)), \
+                    mock.patch.object(workbench._wp, "STATE_DIR", root), \
+                    mock.patch.object(workbench, "_ops_audit"):
+                bad = workbench.ops_action({"action": "import_state", "state": {
+                    "projects": {"X": {"stages": {"s1": "yes"}}}}})
+                self.assertFalse(bad["ok"])
+                self.assertEqual(json.loads(sp.read_text(encoding="utf-8"))["projects"]["默认"]["stages"]["s1"], True)
+                ok = workbench.ops_action({"action": "import_state", "state": {
+                    "current": "课题A", "projects": {"课题A": {"stages": {"s1": True, "s2": False}}}}})
+                self.assertTrue(ok["ok"])
+                self.assertTrue(ok["backup"])
+                self.assertEqual(json.loads(sp.read_text(encoding="utf-8"))["projects"]["课题A"]["stages"]["s1"], True)
+                rst = workbench.ops_action({"action": "reset_stages", "project": "课题A"})
+                self.assertTrue(rst["ok"])
+                self.assertEqual(json.loads(sp.read_text(encoding="utf-8"))["projects"]["课题A"]["stages"], {})
+                self.assertEqual(len(list(root.glob("state_backup_*.json"))), 2)
+
+    def test_data_layer_sqlite_and_meta(self):
+        import sqlite3
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            conn = sqlite3.connect(str(root / "harvest.sqlite3"))
+            for t in ("runs", "papers", "downloads", "oa_hits", "quarantine", "source_calls"):
+                conn.execute('CREATE TABLE "%s" (id INTEGER)' % t)
+            conn.execute("INSERT INTO runs VALUES (1)")
+            conn.execute("INSERT INTO papers VALUES (1)")
+            conn.commit()
+            conn.close()
+            (root / "search_meta.json").write_text(json.dumps({"runs": [{
+                "run_id": "T1", "filter_stats": {"raw": 100, "after_cap": 5},
+                "source_stat": {"openalex": 60}, "outcome": {"fresh": 5}}]}), encoding="utf-8")
+            (root / "quarantine_review.jsonl").write_text(
+                json.dumps({"applied": True, "dedup": "d"}) + "\n", encoding="utf-8")
+            with mock.patch.object(workbench._wp, "STATE_DIR", root):
+                dl = workbench._ops_data_layer()
+        self.assertEqual(dl["error"], "")
+        self.assertTrue(dl["sqlite"]["available"])
+        self.assertEqual(dl["sqlite"]["tables"]["papers"], 1)
+        self.assertEqual(dl["sqlite"]["tables"]["runs"], 1)
+        self.assertEqual(dl["filter_stats"]["raw"], 100)
+        self.assertEqual(dl["outcome"]["fresh"], 5)
+        self.assertEqual(dl["review"], {"total": 1, "applied": 1, "dedup": 1})
+        self.assertFalse(dl["lock"]["present"])
+
+    def test_data_layer_missing_db_no_stale_lock_alarm(self):
+        import time
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lock = root / "daily_watch.lock"
+            lock.write_text("", encoding="utf-8")
+            old = time.time() - 4 * 3600
+            os.utime(lock, (old, old))
+            with mock.patch.object(workbench._wp, "STATE_DIR", root):
+                dl = workbench._ops_data_layer()
+                items = workbench._ops_today_items({"pending": {}, "daily_watch": {},
+                    "health_full": None, "health_quick": None, "metrics": [],
+                    "eval_metrics": [], "proposals": {}, "cards": [], "data_layer": dl})
+        self.assertIn("尚未生成", dl["error"])
+        self.assertTrue(dl["lock"]["present"])
+        self.assertFalse(dl["lock"]["held"])
+        ids = [it["id"] for it in items]
+        self.assertIn("data_layer", ids)
+        self.assertNotIn("watch_lock", ids)
+
+    def test_data_layer_corrupt_sqlite_tolerated(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "harvest.sqlite3").write_bytes(b"not a sqlite file")
+            with mock.patch.object(workbench._wp, "STATE_DIR", root):
+                dl = workbench._ops_data_layer()
+        self.assertIn("损坏", dl["error"])
+        self.assertFalse(dl["sqlite"]["available"])
+
+    def test_lock_probe_held_vs_free_without_truncating(self):
+        from pathlib import Path
+        try:
+            import msvcrt
+        except ImportError:
+            self.skipTest("仅 Windows msvcrt 文件锁")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "daily_watch.lock"
+            p.write_bytes(b"keep")
+            free = workbench._ops_lock_probe(p)
+            self.assertTrue(free["present"])
+            self.assertFalse(free["held"])
+            self.assertEqual(p.read_bytes(), b"keep")
+            with open(p, "r+b") as fh:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                held = workbench._ops_lock_probe(p)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            self.assertTrue(held["held"])
+            self.assertEqual(p.read_bytes(), b"keep")
+
+    def test_snapshot_old_lock_file_no_false_alarm(self):
+        dl = self._empty_data_layer()
+        dl["lock"] = {"present": True, "held": False, "age_hours": 8.0, "since": "2026-12-26 11:00"}
+        with mock.patch.object(workbench, "_read_json_quiet", return_value=None), \
+                mock.patch.object(workbench, "_ops_quarantine_cards", return_value=[]), \
+                mock.patch.object(workbench, "_ops_data_layer", return_value=dl):
+            snap = workbench.ops_snapshot({})
+        self.assertEqual(snap["today"][0]["id"], "all_clear")
+        dl["lock"]["held"] = True
+        with mock.patch.object(workbench, "_read_json_quiet", return_value=None), \
+                mock.patch.object(workbench, "_ops_quarantine_cards", return_value=[]), \
+                mock.patch.object(workbench, "_ops_data_layer", return_value=dl):
+            snap = workbench.ops_snapshot({})
+        self.assertIn("watch_running", [i["id"] for i in snap["today"]])
+
+    def test_audit_rotation_keeps_one_generation(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "workbench_ops.jsonl"
+            p.write_text("x" * (workbench._OPS_AUDIT_MAX + 10), encoding="utf-8")
+            with mock.patch.object(workbench, "_OPS_AUDIT", str(p)):
+                workbench._ops_audit("review", {"ok": True})
+            self.assertTrue((Path(td) / "workbench_ops.jsonl.1").is_file())
+            lines = p.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(json.loads(lines[0])["action"], "review")
 
 
 if __name__ == "__main__":

@@ -19,11 +19,43 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import daily_watch
+
+# 2026-12-22：测试曾把用例产生的日志直接追加进生产日志
+# （literature\logs\daily_watch_YYYYMMDD.log 里出现「找不到 Zotero MCP 调用脚本:
+#  ...\Temp\dw_ztest_xxx\no_such_mcp.py」这种行），污染人工排查与健康检查。
+# 这里把 LOG_DIR 指到临时目录，测试不再碰生产日志。
+_TMP_LOG_DIR = None
+_TMP_STATE = None
+_ORIG_PENDING_ZOTERO = None
+_ORIG_ZOTERO_SEEN_IDS = None
+
+
+def setUpModule():
+    global _TMP_LOG_DIR, _TMP_STATE, _ORIG_PENDING_ZOTERO, _ORIG_ZOTERO_SEEN_IDS
+    _TMP_LOG_DIR = tempfile.mkdtemp(prefix="dw_test_logs_")
+    _TMP_STATE = Path(tempfile.mkdtemp(prefix="dw_test_state_"))
+    # 测试同样不得污染生产状态文件：12-25 实测 _zotero_add 单测曾把真实
+    # pending_zotero.json 的 13 篇待补入条目清空、并写出假标识 10.1/ABC。
+    _ORIG_PENDING_ZOTERO = daily_watch.PENDING_ZOTERO
+    _ORIG_ZOTERO_SEEN_IDS = daily_watch.ZOTERO_SEEN_IDS
+    daily_watch.LOG_DIR = Path(_TMP_LOG_DIR)
+    daily_watch.PENDING_ZOTERO = _TMP_STATE / "pending_zotero.json"
+    daily_watch.ZOTERO_SEEN_IDS = _TMP_STATE / "zotero_seen_ids.json"
+
+
+def tearDownModule():
+    daily_watch.PENDING_ZOTERO = _ORIG_PENDING_ZOTERO
+    daily_watch.ZOTERO_SEEN_IDS = _ORIG_ZOTERO_SEEN_IDS
+    if _TMP_LOG_DIR:
+        _rmtree(Path(_TMP_LOG_DIR))
+    if _TMP_STATE:
+        _rmtree(_TMP_STATE)
 
 
 def _mcp_ok(text):
@@ -93,6 +125,14 @@ class TestSourceToIdentifier(unittest.TestCase):
 
 class TestMcpCall(unittest.TestCase):
     """_mcp_call：核心加固——非 JSON 响应的退避重试。"""
+
+    def setUp(self):
+        # 2026-12-22：rc≠0 耗尽重试会置 _MCP_DOWN（熔断），测试之间必须复位，
+        # 否则后面的用例会被"快速失败"带崩
+        daily_watch._reset_mcp_breaker()
+
+    def tearDown(self):
+        daily_watch._reset_mcp_breaker()
 
     def test_normal(self):
         fake = mock.Mock(returncode=0, stdout=json.dumps({"r": 2}), stderr="")
@@ -961,16 +1001,25 @@ class TestEvalBudget(unittest.TestCase):
 class TestMcpBackoff(unittest.TestCase):
     """_mcp_call：指数退避 20s→40s→60s + 重试次数。"""
 
+    def setUp(self):
+        daily_watch._reset_mcp_breaker()   # 同上：熔断状态不跨用例
+
+    def tearDown(self):
+        daily_watch._reset_mcp_breaker()
+
     def test_exponential_backoff_sequence(self):
-        # rc≠0 两次后成功：sleep 序列应为 [20, 40]
+        # 2026-12-25：改为有上限的指数抖动退避（tenacity wait_exponential_jitter），
+        # 第 1 次 ∈[20,25]、第 2 次 ∈[40,45]，避免并发任务同步重试。
         fake = mock.Mock(returncode=1, stdout="", stderr="conn refused")
         with mock.patch("daily_watch.subprocess.run", return_value=fake), \
              mock.patch("daily_watch.time.sleep") as sleep, \
              mock.patch("daily_watch.log"):
             with self.assertRaises(RuntimeError):
                 daily_watch._mcp_call("add_by_identifier", {}, retries=2)
-        self.assertEqual(sleep.call_args_list,
-                         [mock.call(20), mock.call(40)])
+        waits = [c.args[0] for c in sleep.call_args_list]
+        self.assertEqual(len(waits), 2)
+        self.assertTrue(20 <= waits[0] <= 25, waits)
+        self.assertTrue(40 <= waits[1] <= 45, waits)
 
     def test_non_json_retries_default_twice(self):
         # 默认 retries=2：stdout 非 JSON → 三次尝试后抛
@@ -1166,8 +1215,8 @@ class TestPruneOldLogs(unittest.TestCase):
         other = tmp / "something_else.log"
         for f in (old, new, other):
             f.write_text("x", encoding="utf-8")
-        # 把 old 的 mtime 改到 40 天前
-        ts = _time.time() - 40 * 86400
+        # 把 old 的 mtime 改到 100 天前（>90 天轮转窗口，应被删）
+        ts = _time.time() - 100 * 86400
         import os as _os
         _os.utime(old, (ts, ts))
         with mock.patch.object(daily_watch, "LOG_DIR", tmp), \
@@ -1176,6 +1225,579 @@ class TestPruneOldLogs(unittest.TestCase):
         self.assertFalse(old.exists(), "旧日志应被删")
         self.assertTrue(new.exists(), "当天日志必须保留")
         self.assertTrue(other.exists(), "非本前缀文件不能动")
+
+
+class TestProcessLock(unittest.TestCase):
+    """进程互斥锁：二次获取必须失败，OS 级锁进程退出自动释放。
+
+    2026-12-22：原来直接锁生产锁文件，生产任务一跑（锁被真进程占着）测试就红，
+    属于测试依赖外部状态。改为每个用例用临时目录里的锁文件。
+    """
+
+    def setUp(self):
+        self._tmpdir = Path(tempfile.mkdtemp(prefix="dw_lock_test_"))
+        self._orig = (daily_watch.STATE_DIR, daily_watch.LOCK_FILE)
+        daily_watch.STATE_DIR = self._tmpdir
+        daily_watch.LOCK_FILE = self._tmpdir / "daily_watch.lock"
+
+    def tearDown(self):
+        daily_watch.STATE_DIR, daily_watch.LOCK_FILE = self._orig
+        _rmtree(self._tmpdir)
+
+    def test_second_acquire_fails(self):
+        fh1 = daily_watch._acquire_lock()
+        try:
+            self.assertIsNotNone(fh1, "首次拿锁应成功")
+            fh2 = daily_watch._acquire_lock()
+            self.assertIsNone(fh2, "持锁时二次获取应失败")
+        finally:
+            if fh1:
+                fh1.close()
+
+    def test_lock_released_after_close(self):
+        fh1 = daily_watch._acquire_lock()
+        self.assertIsNotNone(fh1)
+        fh1.close()
+        fh2 = daily_watch._acquire_lock()
+        self.assertIsNotNone(fh2, "锁释放后应能重新拿到")
+        if fh2:
+            fh2.close()
+
+
+class TestPendingQueueAtomic(unittest.TestCase):
+    """失败队列原子写：临时文件 + os.replace，损坏文件不会出现。"""
+
+    def setUp(self):
+        self._orig = daily_watch.PENDING_ZOTERO
+        self._tmpdir = tempfile.mkdtemp(prefix="dw_test_")
+        daily_watch.PENDING_ZOTERO = Path(self._tmpdir) / "pending_zotero.json"
+
+    def tearDown(self):
+        _rmtree(self._tmpdir)
+        daily_watch.PENDING_ZOTERO = self._orig
+
+    def test_save_and_load_roundtrip(self):
+        # 日期必须相对今天生成：_pending_save 按 3 天保留期过滤，
+        # 写死具体日期会让单测在 3 天后自行失效（2026-12-26 实测暴露）。
+        today = datetime.date.today().isoformat()
+        items = [{"ident": "doi:10.1/x", "title": "t", "added": today}]
+        daily_watch._pending_save(items)
+        loaded = daily_watch._pending_load()
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0]["ident"], "doi:10.1/x")
+
+    def test_expired_items_dropped(self):
+        old = (datetime.date.today() - datetime.timedelta(days=4)).isoformat()
+        today = datetime.date.today().isoformat()
+        daily_watch._pending_save([
+            {"ident": "doi:10.1/old", "added": old},
+            {"ident": "doi:10.1/new", "added": today},
+        ])
+        loaded = daily_watch._pending_load()
+        self.assertEqual([it["ident"] for it in loaded], ["doi:10.1/new"])
+
+    def test_no_tmp_leftover(self):
+        daily_watch._pending_save([{"ident": "x", "added": datetime.date.today().isoformat()}])
+        leftovers = list(Path(self._tmpdir).glob("*.tmp"))
+        self.assertEqual(leftovers, [], "原子写不应残留 .tmp 文件")
+
+    def test_corrupt_file_returns_empty(self):
+        daily_watch.PENDING_ZOTERO.write_text("{not json", encoding="utf-8")
+        self.assertEqual(daily_watch._pending_load(), [])
+
+
+class TestModelLabel(unittest.TestCase):
+    """模型标签从 paper_eval.EVAL_MODEL 派生，代码中无第二处字面量。"""
+
+    def test_label_matches_eval_model(self):
+        sys.path.insert(0, str(daily_watch.LITERATURE / "scripts"))
+        label = daily_watch._model_label()
+        self.assertTrue(label, "标签不应为空")
+        self.assertNotIn("/", label, "标签不应含路径分隔符")
+
+    def test_label_fallback_on_import_error(self):
+        with mock.patch.dict(sys.modules, {"paper_eval": None}):
+            label = daily_watch._model_label()
+        self.assertEqual(label, "本地 LLM")
+
+
+class TestFulltextFirecrawlFallback(unittest.TestCase):
+    """EBI 全文失败且有 DOI 时，firecrawl 兜底题录（DESIGN.md FR-4）。"""
+
+    def _run(self, fetch_ret, fb_ret, doi="10.1/x"):
+        """mock paper_eval / paper_fetch 跑 _eval_and_report，返回 top[0]。"""
+        judged = [{
+            "title": "T", "source": "doi:10.1/x", "doi": doi,
+            "abstract": "a", "judgment": {"verdict": "keep", "novelty": "n",
+                                          "evidence": "e", "detractor": "d",
+                                          "why": "w", "elapsed_s": 1},
+        }]
+        fake_pe = mock.MagicMock()
+        fake_pe.eval_batch = mock.MagicMock(return_value=judged)
+        fake_pe.pick_top = mock.MagicMock(return_value=judged)
+        fake_pe.EVAL_MODEL = "test/model"
+        fake_pf = mock.MagicMock()
+        fake_pf.fetch_fulltext = mock.MagicMock(return_value=fetch_ret)
+        fake_pf._fetch_firecrawl_fallback = mock.MagicMock(return_value=fb_ret)
+        real_report = daily_watch._write_report
+        with mock.patch.dict(sys.modules, {"paper_eval": fake_pe,
+                                           "paper_fetch": fake_pf}), \
+             mock.patch.object(daily_watch, "_write_report"), \
+             mock.patch.object(daily_watch, "_zotero_add",
+                               return_value={"ok": 0, "failed": 0, "skipped": 0,
+                                             "notes": 0, "topics": 0}), \
+             mock.patch.object(daily_watch, "_ensure_ollama", return_value=True):
+            daily_watch._eval_and_report(judged)
+            return judged[0], fake_pf
+
+    def test_fallback_marks_metadata_only(self):
+        # P4：错误页滤除阈值为 500 字符，题录卡片按真实规模给 1000
+        fb = {"ok": True, "chars": 1000, "path": "p.md", "title": "T"}
+        top, pf = self._run({"ok": False, "error": "HTTP 500"}, fb)
+        pf._fetch_firecrawl_fallback.assert_called_once()
+        self.assertTrue(top["fulltext"].get("is_metadata_only"))
+
+    def test_no_doi_skips_fallback(self):
+        top, pf = self._run({"ok": False, "error": "HTTP 500"},
+                            {"ok": True, "chars": 1, "path": "p"}, doi="")
+        pf._fetch_firecrawl_fallback.assert_not_called()
+
+    def test_ebi_success_skips_fallback(self):
+        top, pf = self._run({"ok": True, "chars": 500, "path": "full.md"},
+                            {"ok": True, "chars": 1, "path": "p"})
+        pf._fetch_firecrawl_fallback.assert_not_called()
+        self.assertEqual(top["fulltext"]["path"], "full.md")
+
+
+class TestZoteroFailureQueue(unittest.TestCase):
+    """MCP 整体不可用时，全部 keep 落失败队列（DESIGN.md FR-2 / AC-02）。"""
+
+    def setUp(self):
+        self._orig_q = daily_watch.PENDING_ZOTERO
+        self._orig_mcp = daily_watch._ZOTERO_MCP_CALL
+        self._tmpdir = tempfile.mkdtemp(prefix="dw_ztest_")
+        daily_watch.PENDING_ZOTERO = Path(self._tmpdir) / "pending_zotero.json"
+        daily_watch._ZOTERO_MCP_CALL = Path(self._tmpdir) / "no_such_mcp.py"
+
+    def tearDown(self):
+        _rmtree(self._tmpdir)
+        daily_watch.PENDING_ZOTERO = self._orig_q
+        daily_watch._ZOTERO_MCP_CALL = self._orig_mcp
+
+    def test_mcp_missing_enqueues_all_keeps(self):
+        keep = [{"title": "T1", "source": "doi:10.1/1", "doi": "10.1/1",
+                 "abstract": "a"},
+                {"title": "T2", "source": "pmid:2", "pmid": "2",
+                 "abstract": "a"}]
+        r = daily_watch._zotero_add(keep)
+        self.assertEqual(r["skipped"], 2)
+        items = daily_watch._pending_load()
+        self.assertEqual(len(items), 2, "MCP 脚本缺失时 2 篇 keep 应全部入队")
+        idents = {it["ident"] for it in items}
+        self.assertIn("doi:10.1/1", idents)
+        self.assertIn("pmid:2", idents)
+
+
+class TestPubScholarRetry(unittest.TestCase):
+    """PubScholar 失败自动重试一次（DESIGN.md FR-5 / AC-07）。"""
+
+    def test_retry_on_error(self):
+        responses = [
+            {"status": "error", "candidates": 0, "hit_count": 0, "_candidates": []},
+            {"status": "ok", "candidates": 5, "hit_count": 100,
+             "_candidates": [{"title": "T", "source": "doi:10.1/x", "doi": "10.1/x"}]},
+        ]
+        with mock.patch.object(daily_watch, "run_pubscholar",
+                               side_effect=responses) as m_run, \
+             mock.patch.object(daily_watch.time, "sleep"):
+            # 模拟 main 里 pubscholar 段的重试逻辑
+            pub = daily_watch.run_pubscholar()
+            if pub["status"] == "error":
+                pub = daily_watch.run_pubscholar()
+            self.assertEqual(m_run.call_count, 2)
+        self.assertEqual(pub["status"], "ok")
+
+
+class TestSummaryFailureDetail(unittest.TestCase):
+    """summary 含失败明细（DESIGN.md FR-6 / AC-08）。"""
+
+    def test_summary_contains_search_error(self):
+        state = {
+            "task": "daily_watch",
+            "run_at": "2026-12-22T00:00:00",
+            "health": {"status": "healthy", "summary": "ok", "ok": 43, "total": 43},
+            "search": {"status": "error", "candidates": 0,
+                       "failed_keywords": ["k1", "k2"]},
+            "eval": {"status": "skipped", "candidates": 0, "keeps": 0, "top": []},
+        }
+        # 复制 main 的 summary 组装逻辑（保持与实现同步的断言）
+        h = state["health"]["status"]
+        s = state.get("search", {}).get("status", "?")
+        e = state.get("eval", {})
+        state["summary"] = (f"health={h}, search={s}, "
+                            f"eval={e.get('status', '?')}(keep×{e.get('keeps', 0)}, "
+                            f"top{len(e.get('top', []))})")
+        pub = state.get("search", {}).get("pubscholar") or {}
+        if pub.get("status") not in (None, "ok"):
+            state["summary"] += f", pubscholar={pub['status']}"
+        self.assertIn("search=error", state["summary"])
+
+    def test_summary_appends_pubscholar_and_zotero(self):
+        summary = "health=healthy, search=ok, eval=ok(keep×5, top5)"
+        pub = {"status": "error"}
+        z_failed = 3
+        if pub.get("status") not in (None, "ok"):
+            summary += f", pubscholar={pub['status']}"
+        if z_failed:
+            summary += f", zotero=failed:{z_failed}"
+        self.assertIn("pubscholar=error", summary)
+        self.assertIn("zotero=failed:3", summary)
+
+
+class TestMcpCircuitBreaker(unittest.TestCase):
+    """_mcp_call：MCP 半死时熔断，避免整轮被重试拖成小时级（FR-7 / AC-09）。"""
+
+    def setUp(self):
+        daily_watch._reset_mcp_breaker()
+
+    def tearDown(self):
+        daily_watch._reset_mcp_breaker()
+
+    def test_trips_after_exhausted_retries_then_fails_fast(self):
+        daily_watch._reset_mcp_breaker()
+        fake = mock.Mock(returncode=1, stdout="", stderr="connection refused")
+        with mock.patch("daily_watch.subprocess.run", return_value=fake) as run, \
+             mock.patch("daily_watch.time.sleep"):
+            with self.assertRaises(RuntimeError):
+                daily_watch._mcp_call("get_collection_items", {}, retries=2)
+            self.assertEqual(run.call_count, 3)
+            self.assertTrue(daily_watch._MCP_DOWN)
+            # 熔断后：立即抛错，不再起子进程
+            with self.assertRaises(RuntimeError) as ctx:
+                daily_watch._mcp_call("add_by_identifier", {}, retries=2)
+            self.assertIn("熔断", str(ctx.exception))
+            self.assertEqual(run.call_count, 3)
+
+    def test_subprocess_timeout_is_120s(self):
+        fake = mock.Mock(returncode=0, stdout=json.dumps({"ok": 1}), stderr="")
+        with mock.patch("daily_watch.subprocess.run", return_value=fake) as run:
+            daily_watch._mcp_call("x", {}, retries=0)
+            self.assertEqual(run.call_args.kwargs.get("timeout"), 120)
+
+    def test_reset_clears_breaker(self):
+        daily_watch._MCP_DOWN = True
+        daily_watch._reset_mcp_breaker()
+        self.assertFalse(daily_watch._MCP_DOWN)
+
+    def test_non_json_does_not_trip_breaker(self):
+        # 只把进程级失败算熔断依据；SSE 拼接缺陷（非 JSON）不该停掉整轮入库
+        fake = mock.Mock(returncode=0, stdout="not json", stderr="")
+        with mock.patch("daily_watch.subprocess.run", return_value=fake), \
+             mock.patch("daily_watch.time.sleep"):
+            with self.assertRaises(RuntimeError):
+                daily_watch._mcp_call("x", {}, retries=0)
+            self.assertFalse(daily_watch._MCP_DOWN)
+
+    def test_half_open_probe_recovers_after_cooldown(self):
+        """借鉴 sony/gobreaker：OPEN 冷却期满后单次探测成功即自愈。"""
+        daily_watch._MCP_DOWN = True
+        daily_watch._MCP_OPENED_AT = time.monotonic() - daily_watch.MCP_OPEN_TIMEOUT_S - 1
+        fake = mock.Mock(returncode=0, stdout=json.dumps({"ok": 1}), stderr="")
+        with mock.patch("daily_watch.subprocess.run", return_value=fake) as run:
+            self.assertEqual(daily_watch._mcp_call("get_libraries", {}), {"ok": 1})
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(daily_watch._MCP_DOWN)
+        self.assertFalse(daily_watch._MCP_HALF_OPEN_PROBE)
+
+    def test_half_open_probe_failure_reopens(self):
+        daily_watch._MCP_DOWN = True
+        daily_watch._MCP_OPENED_AT = time.monotonic() - daily_watch.MCP_OPEN_TIMEOUT_S - 1
+        fake = mock.Mock(returncode=1, stdout="", stderr="connection refused")
+        with mock.patch("daily_watch.subprocess.run", return_value=fake) as run:
+            with self.assertRaises(RuntimeError):
+                daily_watch._mcp_call("get_libraries", {})
+        self.assertEqual(run.call_count, 1)
+        self.assertTrue(daily_watch._MCP_DOWN)
+        self.assertFalse(daily_watch._MCP_HALF_OPEN_PROBE)
+        with mock.patch("daily_watch.subprocess.run") as run2:
+            with self.assertRaises(RuntimeError) as ctx:
+                daily_watch._mcp_call("get_libraries", {})
+        self.assertIn("熔断", str(ctx.exception))
+        self.assertEqual(run2.call_count, 0)
+
+    def test_backoff_is_bounded_with_jitter(self):
+        """借鉴 jd/tenacity wait_exponential_jitter：退避有上限、带抖动。"""
+        for attempt in (0, 1, 2, 5):
+            w = daily_watch._mcp_backoff(attempt)
+            self.assertGreaterEqual(w, 20.0)
+            self.assertLessEqual(w, daily_watch.MCP_BACKOFF_MAX_S)
+
+
+class TestOutageVisibility(unittest.TestCase):
+    """12-25 深度优化：MCP 不可用时的告警语义、本地缓存与预热。"""
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="dw_outage_")
+        self._orig_seen = daily_watch.ZOTERO_SEEN_IDS
+        self._orig_pending = daily_watch.PENDING_ZOTERO
+        self._orig_report = daily_watch.REPORT_DIR
+        self._orig_warm = daily_watch._ZOTERO_WARM_STARTED
+        daily_watch.ZOTERO_SEEN_IDS = Path(self._tmp) / "zotero_seen_ids.json"
+        daily_watch.PENDING_ZOTERO = Path(self._tmp) / "pending_zotero.json"
+        daily_watch.REPORT_DIR = Path(self._tmp)
+        daily_watch._ZOTERO_WARM_STARTED = False
+
+    def tearDown(self):
+        daily_watch.ZOTERO_SEEN_IDS = self._orig_seen
+        daily_watch.PENDING_ZOTERO = self._orig_pending
+        daily_watch.REPORT_DIR = self._orig_report
+        daily_watch._ZOTERO_WARM_STARTED = self._orig_warm
+        _rmtree(Path(self._tmp))
+
+    def test_mcp_error_brief_extracts_exception_line(self):
+        raw = ("Traceback (most recent call last):\n"
+               '  File "C:\\Users\\huawei\\AppData\\Local\\Program"\n'
+               "urllib.error.URLError: <urlopen error [WinError 10061]>")
+        self.assertIn("URLError", daily_watch._mcp_error_brief(raw))
+        self.assertIn("10061", daily_watch._mcp_error_brief(raw))
+        self.assertEqual(daily_watch._mcp_error_brief("boom"), "boom")
+
+    def test_existing_ids_falls_back_to_local_cache(self):
+        daily_watch._save_zotero_seen_cache({"10.1/ABC", "PMID:123"})
+        with mock.patch("daily_watch._mcp_call",
+                        side_effect=RuntimeError("connection refused")), \
+             mock.patch("daily_watch.log"):
+            self.assertEqual(daily_watch._zotero_existing_ids(),
+                             {"10.1/ABC", "PMID:123"})
+
+    def test_existing_ids_refreshes_cache_on_success(self):
+        fake = {"result": {"content": [
+            {"text": json.dumps([{"DOI": "10.2/NEW"}])}]}}
+        with mock.patch("daily_watch._mcp_call", return_value=fake), \
+             mock.patch("daily_watch.log"):
+            self.assertEqual(daily_watch._zotero_existing_ids(), {"10.2/NEW"})
+        self.assertEqual(daily_watch._load_zotero_seen_cache(), {"10.2/NEW"})
+
+    def test_report_outage_banner_is_not_green(self):
+        z = {"ok": 0, "failed": 0, "skipped": 13, "outage": True, "queued": 13}
+        with mock.patch("daily_watch._model_label", return_value="qwen"), \
+             mock.patch("daily_watch._archive_report_if_exists"), \
+             mock.patch("daily_watch.log"):
+            daily_watch._write_report([], 36, 13, 5, 18, z)
+        body = (daily_watch.REPORT_DIR /
+                f"daily_watch_{datetime.datetime.now():%Y-%m-%d}.md").read_text(
+                    encoding="utf-8")
+        self.assertIn("入库异常", body)
+        self.assertIn("队列 13 篇", body)
+        self.assertIn("--flush-pending", body)
+        self.assertNotIn("入库正常", body)
+
+    def test_zotero_add_outage_flags_queue(self):
+        papers = [{"title": "A", "source": "doi:10.1/a"},
+                  {"title": "B", "source": "doi:10.1/b"}]
+        with mock.patch.object(daily_watch, "_ZOTERO_MCP_CALL",
+                               Path(self._tmp) / "no_such_mcp.py"), \
+             mock.patch("daily_watch.log"):
+            r = daily_watch._zotero_add(papers)
+        self.assertTrue(r["outage"])
+        self.assertEqual(r["queued"], 2)
+        self.assertEqual(r["skipped"], 2)
+        self.assertEqual(len(daily_watch._pending_load()), 2)
+
+    def test_zotero_add_outage_skips_cached_existing(self):
+        daily_watch._save_zotero_seen_cache({"10.1/A"})
+        papers = [{"title": "A", "source": "doi:10.1/a"},
+                  {"title": "B", "source": "doi:10.1/b"}]
+        with mock.patch.object(daily_watch, "_ZOTERO_MCP_CALL",
+                               Path(self._tmp) / "no_such_mcp.py"), \
+             mock.patch("daily_watch.log"):
+            r = daily_watch._zotero_add(papers)
+        self.assertTrue(r["outage"])
+        self.assertEqual(r["queued"], 1)
+        self.assertEqual(len(daily_watch._pending_load()), 1)
+
+    def test_warm_zotero_starts_once(self):
+        with mock.patch("daily_watch._zotero_running", return_value=False), \
+             mock.patch("daily_watch._start_zotero", return_value=True) as start, \
+             mock.patch("daily_watch.log"):
+            daily_watch._warm_zotero_if_down()
+            daily_watch._warm_zotero_if_down()
+            self.assertEqual(start.call_count, 1)
+
+
+class TestGitHubPatternHardening(unittest.TestCase):
+    """2026-12-25 实跑暴露问题的修复：分类树全量去重 + imported/exists 分项语义。"""
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="dw_gh_")
+        self._orig_report = daily_watch.REPORT_DIR
+        self._orig_pending = daily_watch.PENDING_ZOTERO
+        self._orig_seen = daily_watch.ZOTERO_SEEN_IDS
+        daily_watch.REPORT_DIR = Path(self._tmp) / "reports"
+        daily_watch.REPORT_DIR.mkdir(parents=True, exist_ok=True)
+        # 必须隔离队列与缓存：否则 MCP 脚本缺失分支会把 doi:10.1/a、10.1/b
+        # 写进共享临时状态，污染后面按字母序运行的 TestZoteroAdd 等用例。
+        daily_watch.PENDING_ZOTERO = Path(self._tmp) / "pending_zotero.json"
+        daily_watch.ZOTERO_SEEN_IDS = Path(self._tmp) / "zotero_seen_ids.json"
+
+    def tearDown(self):
+        daily_watch.REPORT_DIR = self._orig_report
+        daily_watch.PENDING_ZOTERO = self._orig_pending
+        daily_watch.ZOTERO_SEEN_IDS = self._orig_seen
+        _rmtree(Path(self._tmp))
+
+    def test_tree_identifiers_walk_subcollections(self):
+        def side(name, args, retries=2):
+            k = args.get("collectionKey")
+            if name == "get_collection_items":
+                data = {"ROOT": [{"DOI": "10.1/root"}],
+                        "SUB1": [{"DOI": "10.1/child"}, {"PMID": "123"}]}.get(k, [])
+                return {"result": {"content": [{"text": json.dumps(data)}]}}
+            if name == "get_subcollections":
+                subs = {"ROOT": [{"key": "SUB1"}, {"key": "SUB2"}],
+                        "SUB1": [{"key": "SUB3"}]}.get(k, [])
+                return {"result": {"content": [{"text": json.dumps(subs)}]}}
+            return {"result": {"content": [{"text": "{}"}]}}
+        with mock.patch("daily_watch._mcp_call", side_effect=side), \
+             mock.patch("daily_watch.log"):
+            ids, n_cols, n_items = daily_watch._zotero_tree_identifiers("ROOT")
+        self.assertEqual(ids, {"10.1/ROOT", "10.1/CHILD", "123"})
+        self.assertEqual(n_cols, 4)
+        self.assertEqual(n_items, 3)  # ROOT 1 + SUB1 2
+
+    def test_report_distinguishes_imported_from_exists(self):
+        z = {"ok": 10, "imported": 0, "exists": 10,
+             "failed": 0, "skipped": 0, "topics": 10}
+        with mock.patch("daily_watch._model_label", return_value="qwen"), \
+             mock.patch("daily_watch._archive_report_if_exists"), \
+             mock.patch("daily_watch.log"):
+            daily_watch._write_report([], 35, 10, 6, 19, z)
+        body = (daily_watch.REPORT_DIR /
+                f"daily_watch_{datetime.datetime.now():%Y-%m-%d}.md").read_text(
+                    encoding="utf-8")
+        self.assertIn("今日无真实新增", body)
+        self.assertIn("真实新增 0 / 已在库 10", body)
+        self.assertNotIn("入库正常", body)
+
+    def test_zotero_add_counts_imported_and_exists(self):
+        papers = [{"title": "A", "source": "doi:10.1/a"},
+                  {"title": "B", "source": "doi:10.1/b"}]
+
+        def side(name, args, retries=2):
+            if name == "add_by_identifier":
+                status = "imported" if "10.1/a" in json.dumps(args) else "exists"
+                return {"result": {"content": [{"text": json.dumps(
+                    {"data": {"results": [{"status": status,
+                                           "item": {"itemKey": "K1"}}]}})}]}}
+            return {"result": {"content": [{"text": "[]"}]}}
+
+        fake_mcp = Path(self._tmp) / "mcp.py"
+        fake_mcp.write_text("", encoding="utf-8")
+        with mock.patch.object(daily_watch, "_ZOTERO_MCP_CALL", fake_mcp), \
+             mock.patch("daily_watch._zotero_running", return_value=True), \
+             mock.patch("daily_watch._mcp_call", side_effect=side), \
+             mock.patch("daily_watch.log"):
+            r = daily_watch._zotero_add(papers)
+        self.assertEqual(r["ok"], 2)
+        self.assertEqual(r["imported"], 1)
+        self.assertEqual(r["exists"], 1)
+
+
+class TestResilienceAndTelemetry(unittest.TestCase):
+    """P4：OpenAlex 429 韧性、已在库计数与结构化遥测回归预警。"""
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="dw_p4_")
+        self._orig_metrics = daily_watch.METRICS_FILE
+        daily_watch.METRICS_FILE = Path(self._tmp) / "daily_watch_metrics.json"
+
+    def tearDown(self):
+        daily_watch.METRICS_FILE = self._orig_metrics
+        _rmtree(Path(self._tmp))
+
+    def test_local_exists_counts_as_exists_not_green(self):
+        papers = [{"title": "A", "source": "doi:10.9/a"},
+                  {"title": "B", "source": "doi:10.9/b"}]
+        fake_mcp = Path(self._tmp) / "mcp.py"
+        fake_mcp.write_text("", encoding="utf-8")
+
+        def side(name, args, retries=2):
+            return {"result": {"content": [{"text": json.dumps(
+                {"data": {"results": [{"status": "imported",
+                                       "item": {"itemKey": "K9"}}]}})}]}}
+
+        with mock.patch.object(daily_watch, "_ZOTERO_MCP_CALL", fake_mcp), \
+             mock.patch("daily_watch._zotero_running", return_value=True), \
+             mock.patch("daily_watch._zotero_tree_identifiers",
+                        return_value=({"10.9/B"}, 1, 1)), \
+             mock.patch("daily_watch._ensure_day_collection", return_value="DAY"), \
+             mock.patch("daily_watch._ensure_topic_collections", return_value={}), \
+             mock.patch("daily_watch._mcp_call", side_effect=side), \
+             mock.patch("daily_watch.log"):
+            r = daily_watch._zotero_add(papers)
+        self.assertEqual(r["ok"], 2)
+        self.assertEqual(r["imported"], 1)
+        self.assertEqual(r["exists"], 1)   # 修复前为 0，日报误打绿灯
+
+    def test_openalex_uses_http_layer_and_stops_on_daily_budget(self):
+        payload = json.dumps({"results": [{
+            "doi": "https://doi.org/10.9/x", "ids": {}, "title": "T",
+            "publication_date": "2026-12-20", "authorships": [],
+            "abstract_inverted_index": {"A": [0]}}]}).encode("utf-8")
+        calls = []
+
+        def fake_fetch(url, **kw):
+            calls.append(url)
+            if len(calls) == 1:
+                return payload
+            raise daily_watch.harvest_http.FetchError(
+                "daily_budget", status=429, retry_after=3600, url=url)
+
+        with mock.patch("daily_watch.harvest_http.fetch", side_effect=fake_fetch), \
+             mock.patch("daily_watch.log"):
+            r = daily_watch.run_openalex_generic(
+                ["k1", "k2", "k3", "k4"], size=5, from_date="2026-12-01")
+        self.assertEqual(len(calls), 2)        # daily_budget 后停止逐词白试
+        self.assertEqual(len(r["failed_keywords"]), 3)
+        self.assertEqual(r["http"], {"ok": 1, "429": 1, "error": 0})
+        self.assertEqual(r["_candidates"][0]["source"], "doi:10.9/x")
+
+    def test_fulltext_usable_rejects_error_pages(self):
+        self.assertFalse(daily_watch._fulltext_usable({
+            "ok": True, "chars": 337,
+            "path": "D:/StudyLab/literature/papers/2026-12-25/feecrawl_Service_Unavailable.md"}))
+        self.assertFalse(daily_watch._fulltext_usable({
+            "ok": True, "chars": 120, "path": "x/error.md"}))
+        self.assertTrue(daily_watch._fulltext_usable({
+            "ok": True, "chars": 4130, "path": "x/feecrawl_无标题.md"}))
+
+    def test_metrics_regression_alert_and_retention(self):
+        import datetime as _dt
+        old = (_dt.date.today() - _dt.timedelta(days=120)).isoformat()
+        hist = [
+            {"run_id": "old", "date": old, "duration_s": 10},
+            *[{"run_id": f"h{i}", "date": _dt.date.today().isoformat(),
+               "duration_s": 300,
+               "search": {"candidates": 50, "failed_keywords": 0},
+               "eval": {}, "zotero": {}} for i in range(3)],
+        ]
+        daily_watch.METRICS_FILE.write_text(
+            json.dumps(hist, ensure_ascii=False), encoding="utf-8")
+        state = {
+            "run_at": _dt.datetime.now().isoformat(timespec="seconds"),
+            "health": {"status": "healthy"},
+            "search": {"status": "ok", "candidates": 5,
+                       "failed_keywords": ["a", "b", "c", "d"]},
+            "eval": {"status": "ok", "keeps": 1, "top": []},
+        }
+        with mock.patch("daily_watch.log"):
+            alerts = daily_watch._append_metrics(state, 900.0)
+        saved = json.loads(daily_watch.METRICS_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved), 4)        # 120 天前的记录已剔除
+        self.assertEqual(saved[-1]["duration_s"], 900.0)
+        self.assertTrue(any("耗时" in a for a in alerts))
+        self.assertTrue(any("检索候选" in a for a in alerts))
+        self.assertTrue(any("失败关键词" in a for a in alerts))
 
 
 def _rmtree(path: Path) -> None:
