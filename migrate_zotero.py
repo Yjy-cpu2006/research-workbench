@@ -14,8 +14,12 @@ INVENTORY = Path("D:/科研工作台/tasks_state/zotero_pdf_inventory.json")
 DEST_ROOT = Path("D:/OneDrive/Desktop/Workbuddy每日文献")
 LOG = Path("D:/StudyLab/literature/logs/migrate_zotero.log")
 
+_BLOCK = re.compile(r"</?(?:p|br|div|li|ul|ol|tr|td|th|h[1-6]|section|article|table)\b[^>]*>", re.I)
+
 def clean(s: str) -> str:
     s = html.unescape(s or "")
+    # 块级标签换成空格再剥其余标签：否则 "Abstract<br>text" 会粘成 "Abstracttext"
+    s = _BLOCK.sub(" ", s)
     s = re.sub(r"<[^>]+>", "", s)
     s = re.sub(r'\s+', " ", s).strip()
     return s
