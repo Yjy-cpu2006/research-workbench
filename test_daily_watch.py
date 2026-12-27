@@ -1204,8 +1204,10 @@ class TestIngestTimeoutGrading(unittest.TestCase):
 
 
 class TestPruneOldLogs(unittest.TestCase):
-    """prune_old_logs：只删 30 天前的本前缀日志，不动其它文件。"""
+    """prune_old_logs：只把 90 天前的 *.log/*.out 送回收站，不动其它文件。"""
 
+    @unittest.skipUnless(sys.platform == "win32",
+                         "prune_old_logs 走 Windows 回收站 API（SHFileOperationW），仅 Windows 可验证")
     def test_prunes_only_old_daily_watch_logs(self):
         import time as _time
         tmp = Path(tempfile.mkdtemp())
