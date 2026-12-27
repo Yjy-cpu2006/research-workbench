@@ -323,8 +323,9 @@ class TestExportPendingOps(unittest.TestCase):
         # no_pdf：正文目录里没有同名 PDF 的 2 张（nopdf / 2027_bad）；withpdf 旁边有 PDF 不计
         self.assertEqual(stats, {"cards": 6, "move_back": 1, "merge_iso": 3, "iso_dup": 1,
                                  "no_topic": 4, "no_pdf": 2, "offtopic": 1, "bad_year": 1})
-        topics = {c["rel"]: c["topic"] for c in epo.scan_cards(self.lib)}
-        self.assertEqual(topics["2026\\生物制药\\2026 nopdf.md"], "", "空字段读出来必须是空串")
+        # rel 走 str(relative_to)，Windows 是反斜杠、Linux 是斜杠，比对前统一成分隔符无关形式
+        topics = {c["rel"].replace("\\", "/"): c["topic"] for c in epo.scan_cards(self.lib)}
+        self.assertEqual(topics["2026/生物制药/2026 nopdf.md"], "", "空字段读出来必须是空串")
         self.assertIn("Pass &lt;Paper&gt;", text, "标题里的 HTML 必须转义")
         self.assertNotIn("Pass <Paper>", text)
         self.assertNotIn("Ignored", text, "待办_ 前缀的旧清单不当作卡片")
