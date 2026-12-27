@@ -237,6 +237,9 @@ class TestManualRetrieval(unittest.TestCase):
 class TestReplayQuarantine(unittest.TestCase):
     def test_cases_shape_and_deterministic_replay(self):
         import evals.replay_quarantine as rq
+        radar = __import__("workbench_paths").RADAR_JSON
+        if not radar.is_file():
+            self.skipTest(f"仓库外 radar.json 不存在（CI 无 StudyLab）：{radar}")
         cases = rq.load_cases()
         self.assertGreaterEqual(cases["count"], 30)
         self.assertIn("baseline 快照", cases["note"])
@@ -244,7 +247,7 @@ class TestReplayQuarantine(unittest.TestCase):
             self.assertTrue(c["title"])
             self.assertIn(c["baseline_kind"], {"明确跑题", "边界待核", "未知"})
             self.assertIsInstance(c["origins"], list)
-        queries = json.loads(__import__("workbench_paths").RADAR_JSON.read_text(encoding="utf-8"))["keywords"]
+        queries = json.loads(radar.read_text(encoding="utf-8"))["keywords"]
         r1 = rq.replay(cases, queries, 3)
         r2 = rq.replay(cases, queries, 3)
         self.assertEqual(r1["stats"]["total"], cases["count"])
