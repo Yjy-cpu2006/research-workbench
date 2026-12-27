@@ -599,8 +599,10 @@ def _ops_data_layer():
                         "SELECT run_id, base_date, started_at, finished_at, duration_s "
                         "FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()
                     if row:
+                        # 旧版库列数可能更少，按实际行长度截断
                         out["meta_run"] = dict(zip(
-                            ("run_id", "base_date", "started_at", "finished_at", "duration_s"), row))
+                            ("run_id", "base_date", "started_at", "finished_at", "duration_s"), row,
+                            strict=False))
                 except sqlite3.Error:
                     pass  # 旧版库缺列时降级，后续由 search_meta.json 补齐
             finally:

@@ -28,7 +28,6 @@ import json
 import re
 import sys
 import time
-import urllib.request
 import ssl
 from pathlib import Path
 
@@ -36,7 +35,6 @@ import harvest_http as hh
 import harvest_sources as hs
 import harvest_store as hstore
 import manual_retrieval as mr
-import paths
 import quality_gate as qg
 import workbench_paths as wp
 
@@ -49,9 +47,7 @@ RADAR_JSON = wp.RADAR_JSON
 ZOTERO_INV = wp.STATE_ZOTERO_INV
 REPORT_DIR = wp.REPORT_DIR
 
-_SSL = ssl.create_default_context()
-_SSL.check_hostname = False
-_SSL.verify_mode = ssl.CERT_NONE
+_SSL = ssl.create_default_context()   # 保持证书校验开启（与 harvest_http 一致）
 UA = "Mozilla/5.0 WorkBuddy-Harvest/1.0"
 
 

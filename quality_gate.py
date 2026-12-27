@@ -94,7 +94,7 @@ AI_SIGNALS = {
 
 # 这些词很泛，单独出现不足以说明与目标学科相关
 WEAK_TERMS = {"cell", "cells", "protein", "genes", "gene", "analysis", "study",
-              "effect", "effects", "effects", "method", "methods", "system", "systems",
+              "effect", "effects", "method", "methods", "system", "systems",
               "research", "development", "application", "design", "production"}
 
 
@@ -411,7 +411,6 @@ def scan_archive(root: Path, relevance_min: int = 2) -> tuple[list[dict], int]:
 
     返回 (隔离清单, 扫描总数)。只读扫描，不移动文件——移动由调用方决定。
     """
-    import json
     bad = []
     total = 0
     for card in Path(root).rglob("*.md"):
@@ -431,17 +430,20 @@ def scan_archive(root: Path, relevance_min: int = 2) -> tuple[list[dict], int]:
             abstract = m.group(1).strip()
         # 摘要可能为空（Zotero 迁移卡片与部分 OA 期刊都没有摘要段）
         # → 用标题 + 主题方向字段作为补充文本，避免误杀切题文献
+        # [ \t] 而非 \s：\s 会越过换行，空字段会把下一行误读成值
         topic_field = ""
-        mt = re.search(r"-\s*主题方向[：:]\s*(.+)", text)
+        mt = re.search(r"-\s*主题方向[：:][ \t]*(.+)", text)
         if mt:
             topic_field = mt.group(1).strip()
+        if not abstract.strip() and topic_field and topic_field != "其他":
+            abstract = topic_field
         judge_text = title + " " + abstract
         doi = ""
-        md_ = re.search(r"-\s*DOI[：:]\s*(\S+)", text)
+        md_ = re.search(r"-\s*DOI[：:][ \t]*(\S+)", text)
         if md_ and md_.group(1) not in ("-", "无", "None"):
             doi = md_.group(1)
         pmcid = ""
-        mp_ = re.search(r"PMCID[：:]\s*(PMC\d+)", text)
+        mp_ = re.search(r"PMCID[：:][ \t]*(PMC\d+)", text)
         if mp_:
             pmcid = mp_.group(1)
         p = {"title": title, "abstract": abstract, "doi": doi, "pmcid": pmcid,

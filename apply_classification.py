@@ -5,7 +5,6 @@
 - 先 --dry-run 看计划，确认后 --apply 执行
 """
 import re, json, shutil, argparse
-from pathlib import Path
 from collections import defaultdict
 from send2trash import send2trash
 

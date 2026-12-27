@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import ipaddress
 import json
 import os
 import random
-import re
+import socket
 import ssl
 import threading
 import time
@@ -29,9 +30,71 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+# 证书校验保持开启（系统默认信任库）。此前全局 CERT_NONE，采集器到各数据源与
+# 出版商之间的流量可被中间人窃听或替换；实测全部数据源在开启校验后握手正常。
 _SSL = ssl.create_default_context()
-_SSL.check_hostname = False
-_SSL.verify_mode = ssl.CERT_NONE
+
+# SSRF 防护：fetch 取的 URL 来自外部 API 的返回（OpenAlex locations、Unpaywall
+# 解析出的直链、arXiv link 等），属于不可信数据；urllib 原生还支持 file:// 等scheme。
+_BLOCKED_HOSTS: set[str] = set()
+
+
+def _resolves_to_private(host: str) -> bool:
+    """主机名解析出的任一地址落在环回/私有/链路本地/保留网段即判为不可外联。
+
+    解析失败不在这里拦（返回 False），交给后面的请求自己报错——离线环境下
+    不应因 DNS 不通而改变错误类型。
+    """
+    if host in _BLOCKED_HOSTS:
+        return True
+    addrs: list[str] = []
+    # 整数/十六进制等非点分写法（如 2130706433 = 127.0.0.1）：Windows 的
+    # getaddrinfo 不解析，但 inet_aton 认，补上避免漏网
+    try:
+        addrs.append(socket.inet_ntoa(socket.inet_aton(host)))
+    except (OSError, ValueError):
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (OSError, ValueError):
+        infos = []
+    for info in infos:
+        addrs.append(info[4][0])
+    for addr in addrs:
+        ip = ipaddress.ip_address(addr)
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            _BLOCKED_HOSTS.add(host)
+            return True
+    return False
+
+
+def assert_safe_url(url: str) -> None:
+    """只放行 http/https 且目标不是本机/内网/保留地址的 URL，否则抛 FetchError。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        raise FetchError("blocked:bad-url", url=url) from None
+    if parsed.scheme not in ("http", "https"):
+        raise FetchError(f"blocked:scheme:{parsed.scheme or 'none'}", url=url)
+    host = parsed.hostname
+    if not host:
+        raise FetchError("blocked:no-host", url=url)
+    if _resolves_to_private(host):
+        raise FetchError(f"blocked:private-host:{host}", url=url)
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """重定向逐跳校验：公网地址 302 到 127.0.0.1 / file: 同样要拦。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        assert_safe_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# 装成全局默认 opener：fetch 仍走 urllib.request.urlopen（测试可照旧打桩），
+# 但重定向会经过上面的逐跳校验。
+urllib.request.install_opener(urllib.request.build_opener(_SafeRedirectHandler))
 
 def _contact_email() -> str:
     """读取真实联系邮箱（环境变量，不落盘、不进仓库/日志）；无则沿用占位标识。
@@ -283,6 +346,18 @@ class HostPolicy:
 POLICY = HostPolicy()
 
 
+def guard_xml(text: str) -> str:
+    """解析外部 XML 前调用：含 DTD/实体声明的响应直接拒收。
+
+    标准库 ElementTree 默认不展开外部实体，这里再钉一道——数据源 API
+    （arXiv Atom 等）从不返回 DOCTYPE，出现即视为异常输入。
+    """
+    head = text[:65536].upper()
+    if "<!DOCTYPE" in head or "<!ENTITY" in head:
+        raise FetchError("blocked:xml-dtd")
+    return text
+
+
 def jitter() -> float:
     """指数退避抖动，避免多请求同时撞墙（tenacity wait_random_exponential）。"""
     return random.uniform(0.0, 0.6)
@@ -296,6 +371,7 @@ def fetch(url: str, *, timeout: float = 25.0, connect_timeout: float = 6.0,
     成功返回 bytes；失败抛 FetchError（调用方按 reason 降级，不阻断主流程）。
     """
     pol = policy or POLICY
+    assert_safe_url(url)
     host = host_of(url)
     reason = "unknown"
     status = 0

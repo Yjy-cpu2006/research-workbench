@@ -166,3 +166,18 @@ daily_watch.py 是唯一入口，向上被 Windows 计划任务（12:00 触发�
 
 重评信号：若近期还要持续给 `daily_watch` 加功能，再做第 2 步；若功能已稳定，停在第 1 步即可，
 第 2、3 步的收益不足以抵消改上百项测试的风险。
+
+## 附：HTTP 与 XML 信任边界（2026-12-28）
+
+采集器抓取的 URL 全部来自外部 API 的返回（OpenAlex locations、Unpaywall 解析出的
+直链、arXiv 的 `link`），是不可信数据；`urllib` 原生还认 `file://`。因此：
+
+- `harvest_http.assert_safe_url(url)`：`fetch()` 入口只允许 http/https 且目标解析不到
+  环回/私有/链路本地/保留地址（DNS 解析失败不拦，交给请求自身报错——离线时不应改变
+  错误类型）。装进全局 opener 的 `_SafeRedirectHandler` 对**每个重定向跳**逐跳校验。
+- arXiv 响应解析：优先 `defusedxml`；无则解析前显式拒绝含 `<!DOCTYPE`/`<!ENTITY` 的
+  响应（`harvest_http.guard_xml`，arXiv Atom 从不返回这些）。arXiv 条目的 `a:id` 不入库。
+- 5 个模块（harvest_http / harvest / harvest_sources / dep_health / link_check）统一
+  开启 TLS 证书校验（此前全局 `CERT_NONE`，采集链路流量可被中间人篡改）。
+- **已知残留**：校验在解析主机名之后连接，存在 DNS-rebinding 时间差；内网主机别名
+  （如内网 DNS 给公网名字映射到内网 IP）会被拦，属预期。

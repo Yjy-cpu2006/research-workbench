@@ -23,19 +23,20 @@ import os
 import re
 import ssl
 import sys
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+try:  # 可选硬化：装了 defusedxml 就用它解析外部 XML
+    from defusedxml.ElementTree import fromstring as _XML_FROMSTRING
+except ImportError:  # 标准库兜底，调用处先拒绝 DTD
+    _XML_FROMSTRING = None
+
 import workbench_paths as _wp
 import harvest_http as hh
-from pathlib import Path
 
-_SSL_CTX = ssl.create_default_context()
-_SSL_CTX.check_hostname = False
-_SSL_CTX.verify_mode = ssl.CERT_NONE
+_SSL_CTX = ssl.create_default_context()   # 保持证书校验开启
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WorkBuddy-Harvest/1.0"
 
 # 主题方向分类词表（用户指定的 6 个方向 + 其他）
@@ -300,8 +301,17 @@ def fetch_arxiv(query: str, date_from: str, date_to: str, limit: int = 20) -> li
             a = date_from.replace("-", ""); b = date_to.replace("-", "")
             q += f"+AND+submittedDate:[{a}0000+TO+{b}2359]"
         url = f"http://export.arxiv.org/api/query?search_query={q}&start=0&max_results={limit}&sortBy=submittedDate&sortOrder=descending"
-        xml = _get(url, timeout=45)
-        root = ET.fromstring(xml)
+        raw = _get(url, timeout=45)
+        # 解析的是外部响应（不可信）：优先 defusedxml；没有 defusedxml 时在解析前
+        # 显式拒绝 DOCTYPE / ENTITY 声明，杜绝实体扩展
+        if _XML_FROMSTRING is None:
+            upper = raw[:65536].upper()
+            if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+                raise ValueError("arXiv 响应含 DTD/实体声明，已拒收")
+            xml = ET.fromstring(raw)
+        else:
+            xml = _XML_FROMSTRING(raw)
+        root = xml
         ns = {"a": "http://www.w3.org/2005/Atom"}
         for e in root.findall("a:entry", ns):
             title = e.findtext("a:title", "", ns)
@@ -314,7 +324,6 @@ def fetch_arxiv(query: str, date_from: str, date_to: str, limit: int = 20) -> li
                     pdf_url = l.get("href", "")
                 if l.get("rel") == "alternate":
                     abs_url = l.get("href", "")
-            aid = e.findtext("a:id", "", ns).split("/abs/")[-1]
             out.append(_mk(
                 title, e.findtext("a:summary", "", ns), authors,
                 published[:4], published[:10], "", "", "",

@@ -164,7 +164,7 @@ class TestLinkCheck(unittest.TestCase):
             (mock.MagicMock(status=200), None, "ok"),
             (mock.MagicMock(status=503), None, "unknown"),
         ]
-        for resp, err, want in cases:
+        for resp, _unused_err, want in cases:
             cm = mock.MagicMock()
             cm.__enter__.return_value = resp
             with mock.patch.object(link_check.urllib.request, "urlopen", return_value=cm):

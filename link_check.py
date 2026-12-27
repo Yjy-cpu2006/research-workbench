@@ -36,9 +36,7 @@ SAMPLE_N = 10
 TIMEOUT = 8
 UA = "Mozilla/5.0 WorkBuddy-LinkCheck/1.0"
 
-_SSL = ssl.create_default_context()
-_SSL.check_hostname = False
-_SSL.verify_mode = ssl.CERT_NONE
+_SSL = ssl.create_default_context()   # 保持证书校验开启
 
 EXCLUDE = {"全任务成果清单.html", "采集归档验收报告.html", "定时任务优化方案.html"}
 

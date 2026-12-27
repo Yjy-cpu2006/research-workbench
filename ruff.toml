@@ -1,0 +1,18 @@
+# ruff 静态检查配置（CI 门禁）。只开能抓真 bug 的规则，不做风格约束：
+#   F   未定义名、未用导入/变量、f-string 占位符错误等（pyflakes）
+#   E9  语法错误
+#   B   bugbear：可迭代默认参数、除零、裸 except 之外的常见逻辑错误
+# 中文全角标点（RUF001-003）、函数内 import（PLC0415）等项目既有习惯不纳入。
+target-version = "py313"
+extend-exclude = ["_backup*", ".workbuddy"]
+
+[lint]
+select = ["F", "E9", "B"]
+ignore = [
+    "B008",  # 函数默认值里调用函数：项目里用于 Path()/常量计算
+    "B904",  # raise ... from：既有异常链风格，逐个改收益低
+]
+
+[lint.per-file-ignores]
+# 测试里允许未用导入（被测模块的 re-export / 打桩目标）与 assert
+"test_*.py" = ["F401", "F841", "B011"]

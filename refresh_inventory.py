@@ -4,7 +4,7 @@
 新模式：近三年（≥2024）· 年份优先（2026→2025→2024）· 各年份内最新优先。
 运行：python refresh_inventory.py   （无参数，纯本地文件操作，不联网）
 """
-import os, re, json, html, sys
+import re, json, html, sys
 from collections import defaultdict, Counter
 from pathlib import Path
 

@@ -6,10 +6,12 @@
 import email.message
 import io
 import json
+import ssl
 import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -181,6 +183,63 @@ class TestHarvestHttp(unittest.TestCase):
                 self.assertRaises(hh.FetchError) as cm:
             hh.fetch("https://example.org/big.pdf", max_bytes=10, retries=0, policy=pol)
         self.assertIn("上限", cm.exception.reason)
+
+
+class TestFetchUrlGuard(unittest.TestCase):
+    """SSRF 防护：fetch 的 URL 来自外部 API 返回，不可信。"""
+
+    def _fetch_must_not_connect(self, url):
+        def boom(*a, **k):
+            raise AssertionError("被拦截的 URL 不得发起请求: %s" % url)
+        pol = hh.HostPolicy()
+        with mock.patch("urllib.request.urlopen", side_effect=boom), \
+                self.assertRaises(hh.FetchError) as cm:
+            hh.fetch(url, retries=0, policy=pol)
+        return cm.exception.reason
+
+    def test_non_http_schemes_blocked(self):
+        for u in ("file:///C:/Windows/win.ini", "ftp://example.org/x", "data:text/plain,hi",
+                  "//example.org/x", "http:///no-host"):
+            self.assertTrue(self._fetch_must_not_connect(u).startswith("blocked:"), u)
+
+    def test_loopback_private_reserved_targets_blocked(self):
+        for u in ("http://127.0.0.1:8777/", "http://localhost/x", "http://[::1]:11434/api/tags",
+                  "http://10.0.0.5/", "http://192.168.1.1/", "http://172.16.0.1/",
+                  "http://169.254.169.254/latest/meta-data/", "http://2130706433/",
+                  "http://[::ffff:127.0.0.1]/", "http://0.0.0.0/"):
+            self.assertTrue(self._fetch_must_not_connect(u).startswith("blocked:private-host"), u)
+
+    def test_public_host_passes_guard(self):
+        hh.assert_safe_url("https://api.openalex.org/works?x=1")
+        hh.assert_safe_url("https://8.8.8.8/")     # getaddrinfo 无需 DNS
+
+    def test_redirect_hop_is_validated(self):
+        h = hh._SafeRedirectHandler()
+        req = urllib.request.Request("https://example.org/a")
+        with self.assertRaises(hh.FetchError):
+            h.redirect_request(req, None, 302, "Found", {},
+                               "http://127.0.0.1:23120/mcp")
+        with self.assertRaises(hh.FetchError):
+            h.redirect_request(req, None, 302, "Found", {}, "file:///C:/x")
+        got = h.redirect_request(req, None, 302, "Found", {}, "https://example.org/b")
+        self.assertEqual(got.full_url, "https://example.org/b")
+
+    def test_tls_verification_is_on(self):
+        self.assertTrue(hh._SSL.check_hostname)
+        self.assertEqual(hh._SSL.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_default_opener_redirects_through_guard(self):
+        opener = urllib.request._opener
+        self.assertIsNotNone(opener)
+        self.assertTrue(any(isinstance(h, hh._SafeRedirectHandler) for h in opener.handlers))
+
+    def test_xml_with_dtd_is_rejected(self):
+        self.assertEqual(hh.guard_xml("<feed><entry/></feed>"), "<feed><entry/></feed>")
+        for bad in ('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><feed/>',
+                    "<!doctype html><x/>", "<!ENTITY x 'y'>"):
+            with self.assertRaises(hh.FetchError) as cm:
+                hh.guard_xml(bad)
+            self.assertEqual(cm.exception.reason, "blocked:xml-dtd")
 
 
 if __name__ == "__main__":

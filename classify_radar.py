@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """把 Zotero 文献雷达(collectionID=3)下 85 篇按 9 个细分方向归类。
 默认只读试算；--apply 才写库。写库前需另行备份 zotero.sqlite。"""
-import sqlite3, shutil, tempfile, re, sys
+import sqlite3, shutil, tempfile, sys
 from pathlib import Path
-from collections import Counter, defaultdict
-from send2trash import send2trash
+from collections import Counter
+
+# 本脚本自身不删文件；保留导入是给 test_cleanup_tools 的安全网打桩用
+# （NoTrashMixin 对 classify_radar / apply_classification 都 patch send2trash）
+from send2trash import send2trash  # noqa: F401
 
 import workbench_paths as wp
 

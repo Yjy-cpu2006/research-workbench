@@ -92,5 +92,24 @@ class TestReviewDecision(unittest.TestCase):
         self.assertNotEqual(moved, target)
 
 
+class TestScanArchive(unittest.TestCase):
+    """只读复核：空摘要时用主题方向补判（此前 topic_field 算了但没用上）。"""
+
+    def test_empty_abstract_uses_topic_field(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "2026_a.md").write_text(
+                "# Growth and characterization\n- 主题方向：小球藻\n- DOI：10.1/a\n",
+                encoding="utf-8")
+            (root / "2026_b.md").write_text(
+                "# Growth and characterization\n- 主题方向：\n- DOI：10.1/b\n",
+                encoding="utf-8")
+            bad, total = qg.scan_archive(root)
+        self.assertEqual(total, 2)
+        names = [Path(b["card"]).name for b in bad]
+        self.assertNotIn("2026_a.md", names, "有主题方向的不该因缺摘要被隔离")
+        self.assertIn("2026_b.md", names, "主题方向为空的仍按原逻辑复核")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -21,6 +21,12 @@ jobs:
         with:
           python-version: "3.13"
 
+      # 静态检查门禁：未定义名 / 未用导入 / 逻辑错误类规则（配置见 ruff.toml）
+      - name: ruff 静态检查
+        run: |
+          python -m pip install -q "ruff==0.17.8"
+          python -m ruff check .
+
       - name: 核心套件（workbench / daily_watch / coverage / paths）
         run: |
           python -m unittest test_workbench -v

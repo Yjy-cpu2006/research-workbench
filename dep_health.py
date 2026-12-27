@@ -40,9 +40,7 @@ MCP_CALL = wp.zotero_mcp_script()
 _py = wp._p("python314", r"C:/Users/huawei/AppData/Local/Programs/Python/Python314")
 PY = _py / "python.exe" if _py.suffix.lower() != ".exe" else _py
 
-_SSL = ssl.create_default_context()
-_SSL.check_hostname = False
-_SSL.verify_mode = ssl.CERT_NONE
+_SSL = ssl.create_default_context()   # 保持证书校验开启
 UA = "Mozilla/5.0 WorkBuddy-DepHealth/1.0"
 
 API_PROBES = {

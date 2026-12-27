@@ -186,6 +186,16 @@ class TestPickTop(unittest.TestCase):
 class TestGetSecurity(unittest.TestCase):
     """_get：安全边界——协议/主机/IP/重定向/大小。"""
 
+    # _get 发请求前会解析主机名做 SSRF 检查；opener 打桩后 DNS 仍是真实解析，
+    # 离线/网络抖动时 getaddrinfo 失败会让用例假失败。统一解析到公网地址，
+    # 需要特定解析结果的用例自行再打桩覆盖。
+    PUBLIC_DNS = [(2, 1, 6, "", ("130.225.254.1", 443))]
+
+    def setUp(self):
+        p = mock.patch("paper_fetch.socket.getaddrinfo", return_value=self.PUBLIC_DNS)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_wrong_host_rejected(self):
         with self.assertRaises(ValueError):
             paper_fetch._get("https://evil.com/x")
