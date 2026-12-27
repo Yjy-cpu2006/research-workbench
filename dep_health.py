@@ -37,7 +37,8 @@ LOG_DIR = wp.LOG_DIR
 MCP_CALL = wp.zotero_mcp_script()
 # config.json meta.bases.python314 是安装目录（非 exe 路径）；
 # 旧版直接拿它当可执行文件 → Windows WinError 5 → Zotero-MCP 永远误报 down。
-_py = wp._p("python314", r"C:/Users/huawei/AppData/Local/Programs/Python/Python314")
+_py = wp._p("python314",
+            str(Path.home() / "AppData" / "Local" / "Programs" / "Python" / "Python314"))
 PY = _py / "python.exe" if _py.suffix.lower() != ".exe" else _py
 
 _SSL = ssl.create_default_context()   # 保持证书校验开启
