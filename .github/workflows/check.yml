@@ -37,6 +37,8 @@ jobs:
       # 2026-12-27：以下 10 个模块此前不在 CI 里（80 项），恰好覆盖 P1 数据层与 harvest
       - name: 数据层与采集套件（harvest / quality_gate / dw_*）
         run: |
+          # test_cleanup_tools 导入的脚本顶层依赖 Send2Trash（纯 Python 小包，测试内已打桩不真删）
+          python -m pip install -q "Send2Trash==2.2.0"
           python -m unittest test_harvest_http -v
           python -m unittest test_harvest_p1 -v
           python -m unittest test_quality_gate_p3 -v
