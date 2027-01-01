@@ -48,11 +48,11 @@ python workbench.py --no-browser
 ## 二、它做了什么
 
 - **统一入口**：把 43 项已实测存在的工具/目录按「输入 → 中枢 → 分析 → 输出 → 辅助」五层排好，一键启动或打开。v2 起卡片由 `config.json` 动态生成，不再双份维护。
-- **任务进度**：流水线总览里有 18 阶段勾选面板（10 个主线阶段 + 论文 X 光 8 问 + 两道橙色门禁）。状态存服务端 `state.json`（`GET/POST /api/pipeline`）并双写浏览器本地，清缓存或换浏览器不丢失；静态预览（file://）仍走本地存储。它只记录流程，不证明实验或结论真实。**进度按课题分开存**（2026-12-06）：面板顶部下拉切换、可新建课题，课题名与 Obsidian 的 `project` 字段保持一致；旧版单份进度首次读取时自动迁到「默认」课题，不丢勾选。
+- **任务进度**：流水线总览里有 18 阶段勾选面板（10 个主线阶段 + 论文 X 光 8 问 + 两道橙色门禁）。状态存服务端 `state.json`（`GET/POST /api/pipeline`）并双写浏览器本地，清缓存或换浏览器不丢失；静态预览（file://）仍走本地存储。它只记录流程，不证明实验或结论真实。**进度按课题分开存**（2026-12-06）：面板顶部下拉切换、可新建课题，课题名与 Obsidian 的 `project` 字段保持一致；旧版单份进度首次读取时自动迁到「默认」课题，不丢勾选。**2027-01-01 v3 起**：阶段表与门禁依赖改由后端 `workflow.py` 单一维护、`GET /api/workflow` 下发；每阶段可点「备注」记一条证据/备注（随进度存 `state.json`，单条 ≤1000 字，清空进度时一并清空）；两道门禁是否满足由后端按前置阶段计算并回传（只提示、不拦保存）；课题支持重命名 / 删除（删前自动备份、至少保留一个课题）。
 - **今日概况**（2026-12-06）：页面顶部一条只读芯片栏，把已经在跑的东西摊开——雷达今日新增篇数与最近一次运行、sci-memory 记忆库条数、技能索引项数、D 盘剩余空间（低于 12% 转黄告警）。数据来自 `/api/dashboard`，**只读聚合** `config.json → meta.ops` 指向的雷达目录 / 记忆库 / 技能索引：不启动进程、不写盘、不联网；任一数据源缺失就少显示一项，不影响页面。芯片里的「看摘要」直接打开雷达摘要文件（登记为 `radar-digest`）。芯片下方「建议先精读」列出最近一批里 triage 已抽出断言的论文（最多 8 条，含量化证据）：这些断言是程序校验过的摘要原文子串，**未核全文**。
 - **规则入口**：九份 GitHub 经验裁剪出的规则文档已登记进对应层级——研究流水线状态机、知识库四层管道规则、文献筛选评分卡、可复现性分级清单、我的技能地图、技能安装快照、库备份与同步风险说明、文献工作流方法规则、可追溯写入纪律；加上之前的完整性门禁清单、课题记忆隔离规则、文献自测卡片。
 - **文献分析 MCP**（2026-12-03）：注册 `obsidian-literature`（obsidian-vault-mcp 3.0.2，D 盘独立 venv），与既有 `zotero-mcp` 并存；stdio 按需拉起、不常驻。Zotero 工具需桌面端本地 API（23119）开启后才可用；MinerU 外部解析未启用。配置备份 `~/.workbuddy/mcp.json.bak-20261203`。
-- **体检**：`/api/health` 与 `--check` 会逐条核对登记路径，缺失项直接标红；启动器只允许白名单 id，不接受任意路径参数。
+- **体检**：`/api/health`（精简状态位，每 15 秒轮询用；`?full=1` 回带路径的完整版）与 `--check` 会逐条核对登记路径，缺失项直接标红；启动器只允许白名单 id，不接受任意路径参数。端口探测并行 + 2 秒 TTL 缓存，`/api/ping` 不再调用健康检查。
 - **启动保护**：同一工具 3 秒内不重复启动；登记了 `check_port` 的服务（如本地知识工作台 8776）若已在运行，按钮直接提示「已运行」，不会再开一个。
 - **运行状态可见**（2026-12-03，借鉴 gethomepage 的 siteMonitor）：登记了 `check_port` 的服务卡片显示「● 运行中」，启动成功立即刷新，此后每 15 秒自动更新。
 - **快速搜索**（2026-12-03，借鉴 gethomepage quick search）：顶部搜索框按名称/描述过滤工具卡片，按 `/` 聚焦，Esc 清空。
@@ -78,7 +78,10 @@ python workbench.py --no-browser
 
 | 文件 | 作用 |
 |---|---|
-| `index.html` | 门户页面；静态预览与在线模式共用同一份内容（按 mtime 缓存，改完刷新即生效） |
+| `index.html` | 门户页面壳（2027-01-01 v3 起只含结构与语义，样式/脚本外链 `web/app.css` 与 `web/app.js`；静态预览与在线模式共用，按 mtime 缓存） |
+| `web/app.css` | 页面样式（含 v3 阶段备注、门禁提示、弹窗、toast、导航高亮、离线提示） |
+| `web/app.js` | 页面脚本（阶段表由 `/api/workflow` 下发，含每阶段备注、门禁展示、课题重命名/删除、自定义弹窗与 toast；无内联脚本以配合 CSP） |
+| `workflow.py` | **写作流水线单一事实来源**：18 阶段定义、门禁 requires 与进度/缺项计算、备注严格校验与容错归一（纯函数） |
 | `config.json` | 唯一的工具登记表（`tools`）+ 技能选型罗盘数据（`compass`）+ 今日概况数据源（`meta.ops`）+ 路径变量默认值（`meta.bases`）；增删工具只改 `tools` |
 | `paths.py` | **路径解析层**（2026-12-07 脱敏）：config.json 只存 `${var}` 占位与相对路径，本机位置零硬编码，加载时展开；同名环境变量可覆盖 |
 | `workbench.py` | 本地服务 + 白名单启动器 + 只读体检器 + 今日概况只读聚合（`/api/dashboard`） |
@@ -172,3 +175,21 @@ python workbench.py --no-browser
 - 桌面两个快捷方式指向同一个 `hermes-agent-cn-desktop.exe`；按你的选择**两个都保留**，不再处理。
 - `radar/digest.md` 已按 600KB 轮转到 `digest-prev.md`（脚本自带）；按月归档属可选。
 - 12-06 16:28 那批没有 triage 行（当时抽取被跳过），所以「建议先精读」今日为空；下一批有抽取后会自然出现。
+
+## 九、2027-01-01 v3 系统化升级（全栈）
+
+针对「评价 → 改造」发现的六个结构性问题，按最小侵入方式改造；**全部改动保持标准库零依赖、只监听环回地址、旧接口与旧 state.json 完全向后兼容**。
+
+| 问题（改前实测） | 改造 | 验收 |
+|---|---|---|
+| 18 阶段表硬编码在 index.html，后端只存任意布尔键，门禁无计算 | 新增 `workflow.py`：阶段/门禁 requires 单一事实来源；`GET /api/workflow` 下发；`/api/pipeline` 回 `progress` 与 `gates`（含缺失项）；每阶段 `notes` 可选保存（≤1000 字/条） | `test_workflow.py` 12 项；`test_web_api.py` 流水线/备注/门禁用例 |
+| 并发保存丢更新：读-改-写未同锁 | `_STATE_LOCK` 改 RLock，`save_pipeline_state` / `ops_action` 的导入、重置、重命名、删除全程持锁 | `save_pipeline_state` 回归 + 代码评审 |
+| `http://localhost:8777` 打开时所有 POST 被 403（Origin 只认 127.0.0.1） | `_host_header_ok` / `_origin_allowed`：Host 与 Origin 都按「环回三写法 + 本服务端口」校验 | `test_origin_localhost_accepted` 等 |
+| `/api/ping`、`/api/health` 各约 260ms（串行探 8776 端口等满 0.25s 超时） | 端口探测并行 + 2 秒 TTL 缓存（启动工具后主动清缓存）；`/api/ping` 不再调 health；`/api/health` 默认精简（`?full=1` 取完整版） | `test_ping_is_fast_and_plain`、`test_health_brief_and_full` |
+| `/api/ops` 约 47KB（回传 14 次完整遥测与 30 张卡片，页面只用一部分） | 遥测按页面字段白名单瘦身，卡片限 12 张 | 实测载荷对比 |
+| 1176 行单文件 index.html 混排 CSS/JS，无可用的 CSP | 拆为 `index.html` 壳 + `web/app.css` + `web/app.js`；静态资源白名单 + ETag/304；HTML 响应加 CSP（`script-src 'self'`）与 nosniff / DENY / no-referrer，Server 头隐藏 Python 版本 | `test_index_links_assets_and_security_headers`、`test_static_*` |
+| 原生 alert/confirm/prompt、无离线提示、无导航定位、课题只能新建 | 自定义 `<dialog>` 弹窗 + toast；离线横幅与重试；导航滚动高亮；课题重命名/删除（前自动备份、至少保留一个） | `test_rename_and_delete_project` + 浏览器实跑 |
+
+新增 / 变更文件：`workflow.py`、`web/app.css`、`web/app.js`、`test_workflow.py`、`test_web_api.py`、`workbench.py`、`index.html`、`.github/workflows/check.yml`、`README.md`。测试：既有 334 项 + 新增 27 项 = **361 项全过**（Python 3.14 本机实测，2027-01-01）。
+
+> 取舍：门禁做「软门禁」——后端算清缺哪几项并在页面提示，但不阻止保存旧状态里已勾的门禁，避免把历史数据卡死；若要硬拦截，应在 `save_pipeline_state` 拒绝「未满足前置却勾门禁」的写入并迁移旧状态，属于下一版可选项。

@@ -33,7 +33,8 @@
       "workbuddy": "${USERPROFILE}/.workbuddy/skills/daily-paper-zotero/scripts",
       "zcode_skills": "${USERPROFILE}/.zcode/skills",
       "system32": "${SystemRoot}/System32"
-    }
+    },
+    "hard_gates": true
   },
   "stages": [
     {
