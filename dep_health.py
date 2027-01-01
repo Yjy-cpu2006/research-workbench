@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import ssl
 import subprocess
 import sys
@@ -64,9 +65,40 @@ def log(msg: str):
         f.write(f"[{dt.datetime.now():%H:%M:%S}] {msg}\n")
 
 
+def _zotero_running() -> bool:
+    """Zotero 主进程是否在运行（2027-01-01：区分「未启动」与「真异常」）。
+
+    Windows 用 tasklist，非 Windows 用 pgrep；探测失败按「在运行」处理，
+    避免探测本身引入新的误报。
+    """
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq zotero.exe"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout or ""
+            return "zotero.exe" in out.lower()
+        out = subprocess.run(["pgrep", "-if", "zotero"],
+                             capture_output=True, text=True, timeout=10)
+        return out.returncode == 0
+    except Exception as e:
+        log(f"  ℹ Zotero 进程探测失败（按在运行处理）: {type(e).__name__}")
+        return True
+
+
+# 「down」的原因明细（2027-01-01）：供工作台待办区分「未启动」与「真异常」
+MCP_DETAIL: dict[str, str] = {}
+
+
 def probe_mcp() -> str:
+    MCP_DETAIL.clear()
     if not MCP_CALL.exists() or not PY.is_file():
+        MCP_DETAIL["Zotero-MCP"] = "桥脚本或解释器缺失"
         log(f"  ℹ MCP 探测跳过：桥脚本或解释器缺失（{PY}）")
+        return "down"
+    if not _zotero_running():
+        MCP_DETAIL["Zotero-MCP"] = "Zotero 未启动（进程未运行，非故障）"
+        log("  ℹ Zotero 未启动：跳过 MCP 探测（非故障）")
         return "down"
     try:
         proc = subprocess.run(
@@ -85,8 +117,10 @@ def probe_mcp() -> str:
         out = (proc.stdout or "") + (proc.stderr or "")
         if proc.returncode == 0 and not any(k in out for k in ("Traceback", "Error", "error")):
             return "ok"
+        MCP_DETAIL["Zotero-MCP"] = "MCP 调用失败（exit %d）" % proc.returncode
         return "down"
     except Exception as e:
+        MCP_DETAIL["Zotero-MCP"] = "探测异常: %s" % type(e).__name__
         log(f"  ℹ MCP 探测异常: {type(e).__name__}: {str(e)[:100]}")
         return "down"
 
@@ -163,6 +197,7 @@ def main():
     out_state.write_text(json.dumps({
         "checked_at": dt.datetime.now().isoformat(timespec="seconds"),
         "status": status, "degraded": changes, "down": down,
+        "detail": dict(MCP_DETAIL),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     log(f"健康检查完成：{len(status)} 项，不可用 {len(down)} 项，结果写入 {out_state}")
 

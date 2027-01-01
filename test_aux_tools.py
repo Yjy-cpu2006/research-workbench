@@ -203,15 +203,30 @@ class TestDepHealth(unittest.TestCase):
             {"name": "Trial error analysis in oncology"}]}})
         proc = mock.Mock(returncode=0, stdout=ok_payload, stderr="")
         with contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.object(dep_health.subprocess, "run", return_value=proc):
+                mock.patch.object(dep_health.subprocess, "run", return_value=proc), \
+                mock.patch.object(dep_health, "_zotero_running", return_value=True):
             self.assertEqual(dep_health.probe_mcp(), "ok")
+
+    def test_probe_mcp_skips_when_zotero_not_running(self):
+        # 2027-01-01：Zotero 进程不在运行 → 短路返回 down，并记录「未启动」明细
+        (self.tmp / "mcp_call.py").write_text("", encoding="utf-8")
+        (self.tmp / "python.exe").write_text("", encoding="utf-8")
+        called = []
+        with contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(dep_health, "_zotero_running", return_value=False), \
+                mock.patch.object(dep_health.subprocess, "run",
+                                  side_effect=lambda *a, **k: called.append(a) or mock.Mock()):
+            self.assertEqual(dep_health.probe_mcp(), "down")
+        self.assertEqual(called, [])  # 没有发起 MCP 子进程调用
+        self.assertIn("未启动", dep_health.MCP_DETAIL.get("Zotero-MCP", ""))
 
     def test_probe_mcp_down_on_traceback(self):
         (self.tmp / "mcp_call.py").write_text("", encoding="utf-8")
         (self.tmp / "python.exe").write_text("", encoding="utf-8")
         proc = mock.Mock(returncode=0, stdout="", stderr="Traceback (most recent call last): ...")
         with contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.object(dep_health.subprocess, "run", return_value=proc):
+                mock.patch.object(dep_health.subprocess, "run", return_value=proc), \
+                mock.patch.object(dep_health, "_zotero_running", return_value=True):
             self.assertEqual(dep_health.probe_mcp(), "down")
 
     def test_probe_api_rate_limit_is_not_an_outage(self):

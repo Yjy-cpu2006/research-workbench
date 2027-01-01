@@ -857,9 +857,18 @@ def _ops_today_items(parts):
     for tag, hd in (("全量体检", parts["health_full"]), ("快速体检", parts["health_quick"])):
         if not hd:
             continue
+        detail = hd.get("detail") or {}
         bad = list(dict.fromkeys((hd.get("down") or []) + (hd.get("degraded") or [])))
-        if bad:
-            add("dep_" + tag, "warn", "%s异常：%s" % (tag, "、".join(bad)),
+        # 2027-01-01：Zotero 未启动是环境状态，不是故障——文案区分，避免虚惊
+        not_running = [n for n in bad if "未启动" in str(detail.get(n) or "")]
+        real_bad = [n for n in bad if n not in not_running]
+        for n in not_running:
+            add("dep_idle_" + tag + n, "info",
+                "%s：%s 未启动（Zotero 不在运行，非故障；启动后自动恢复）" % (tag, n),
+                "检查于 %s" % (hd.get("checked_at") or "未知"),
+                "goto_telemetry", "查看遥测", str(hd.get("checked_at") or ""))
+        if real_bad:
+            add("dep_" + tag, "warn", "%s异常：%s" % (tag, "、".join(real_bad)),
                 "检查于 %s" % (hd.get("checked_at") or "未知"),
                 "goto_telemetry", "查看遥测", str(hd.get("checked_at") or ""))
 

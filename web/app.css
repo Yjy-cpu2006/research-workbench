@@ -270,3 +270,5 @@
   .offline-bar[hidden]{display:none}
   nav a.active{background:var(--accent-soft);border-color:#c7d7f7;color:var(--accent);font-weight:600}
   .projbar button.danger{color:#b91c1c;border-color:#f3c1c1}
+  .ops-item.info{border-left-color:#8aa0c0;background:#f6f8fb}
+  .ops-item.info .ot{color:#3d4452;font-weight:600}

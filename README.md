@@ -193,3 +193,11 @@ python workbench.py --no-browser
 新增 / 变更文件：`workflow.py`、`web/app.css`、`web/app.js`、`test_workflow.py`、`test_web_api.py`、`workbench.py`、`index.html`、`.github/workflows/check.yml`、`README.md`。测试：既有 334 项 + 新增 27 项 = **361 项全过**（Python 3.14 本机实测，2027-01-01）。
 
 > 取舍：门禁做「软门禁」——后端算清缺哪几项并在页面提示，但不阻止保存旧状态里已勾的门禁，避免把历史数据卡死；若要硬拦截，应在 `save_pipeline_state` 拒绝「未满足前置却勾门禁」的写入并迁移旧状态，属于下一版可选项。
+
+## 十、架构图与遗留事项（2027-01-01 晚收尾）
+
+- **架构图**：`docs/architecture.html`（浏览器打开即可；三个 zone：浏览器壳 / 本机服务 / 状态与数据；橙色=核心服务与白名单启动主流程，蓝色=HTTP API，虚线=异步/后台）。
+- **Zotero-MCP「未启动」不再报异常**：`dep_health.py` 先探 Zotero 进程再探 MCP，进程不在运行时记录 `detail: Zotero 未启动（非故障）` 并跳过 60s 的 MCP 调用；工作台今日待办把它降为灰色 info 条「启动后自动恢复」，其余依赖仍报 warn。
+- **临时脚本**：`_tmp_audit.py`、`_tmp_probe.py` 移入 `attic/`（已 gitignore，未删除）。
+- **HTTP/1.1 长连接**：评估后维持现状——本地并发低、收益有限；若后续静态资源继续增多再升级（需同步处理 413/403 的请求体排空）。
+- **daily_watch.py（2258 行）拆分**：确认维持单文件。45 个顶层函数中数据层（dw_extra_sources）、HTTP 层（harvest_http）已拆出；剩余为 CLI 主链路，61 项测试全绿、拆分净收益为负（第 14 条元规则：拐杖不拆），留待真实功能变更时顺势重构。
