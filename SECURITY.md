@@ -16,8 +16,9 @@
 已启用的措施：
 - **GitHub vulnerability alerts**：仓库级漏洞提醒已开启（2026-12-07），
   GitHub 会主动通知已知漏洞与安全公告。
-- **CI 测试门禁**：`.github/workflows/check.yml` 在每次推送/PR 上跑 14 个测试模块
-  共 286 项单元测试（另有依赖仓库外 StudyLab 的 `test_lit_scripts` 35 项，检出时才跑）
+- **CI 测试门禁**：`.github/workflows/check.yml` 在每次推送/PR 上跑 16 个测试模块
+  共 326 项单元测试（另有依赖仓库外 StudyLab 的 `test_lit_scripts` 35 项，检出时才跑；
+  本机全量 361 项）
   + `ruff` 静态检查（F/E9/B，见 `ruff.toml`）+ `config.json` 合法性检查，回归会直接标红。
 
 > 2026-12-27 更正：本文此前写「纯标准库、无第三方依赖」与「110 项单元测试」，两处均与事实不符

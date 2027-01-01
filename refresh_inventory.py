@@ -69,15 +69,19 @@ def load_task_map():
 from urllib.parse import quote as _urlquote
 
 def build_download_links(md: Path, doi: str, pmid: str, pmcid: str, orig_url: str,
-                         has_pdf: bool, has_fulltext: bool = False) -> list[tuple[str, str]]:
+                         has_pdf: bool, has_fulltext: bool = False,
+                         pdf_path: Path | None = None,
+                         text_path: Path | None = None) -> list[tuple[str, str]]:
     """返回 [(标签, URL)]：本地 PDF / 全文文本优先，其余给可获取全文的外部链接。"""
     links = []
     if has_pdf:
         # 清单 HTML 位于 ROOT 下，用相对路径可直接打开本地 PDF
-        rel = md.with_suffix('.pdf').relative_to(ROOT).as_posix()
+        p = pdf_path or md.with_suffix('.pdf')
+        rel = p.relative_to(ROOT).as_posix()
         links.append(("本地PDF", "./" + _urlquote(rel)))
     if has_fulltext:
-        rel_t = md.with_suffix('.fulltext.md').relative_to(ROOT).as_posix()
+        t = text_path or md.with_suffix('.fulltext.md')
+        rel_t = t.relative_to(ROOT).as_posix()
         links.append(("全文文本", "./" + _urlquote(rel_t)))
     if pmcid:
         links.append(("PMC全文", "https://pmc.ncbi.nlm.nih.gov/articles/" + pmcid + "/"))
@@ -91,8 +95,20 @@ def build_download_links(md: Path, doi: str, pmid: str, pmcid: str, orig_url: st
         links.append(("PubMed", "https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/"))
     return links
 
+def _build_asset_index():
+    """全库按卡片 stem 建立 PDF / 全文文本索引，兼容补下载后卡片仍在 _仅元数据无PDF 子目录。"""
+    pdfs = {}
+    for p in ROOT.rglob('*.pdf'):
+        pdfs.setdefault(p.stem, p)
+    texts = {}
+    for p in ROOT.rglob('*.fulltext.md'):
+        texts.setdefault(p.name[:-len('.fulltext.md')], p)
+    return pdfs, texts
+
+
 def scan_cards(task_map):
     items = []
+    pdf_by_stem, text_by_stem = _build_asset_index()
     # P3-5：预先建归一化标题索引，替代每张卡片全量遍历 task_map 的 O(N×M)
     title_index = {}
     for k, v in task_map.items():
@@ -157,9 +173,12 @@ def scan_cards(task_map):
                             task = v; break
             if not task:
                 task = '采集·批次未细分'
-        has_pdf = md.with_suffix('.pdf').exists()
-        has_fulltext = md.with_suffix('.fulltext.md').exists()
-        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf, has_fulltext)
+        pdf_path = md.with_suffix('.pdf') if md.with_suffix('.pdf').exists() else pdf_by_stem.get(md.stem)
+        text_path = md.with_suffix('.fulltext.md') if md.with_suffix('.fulltext.md').exists() else text_by_stem.get(md.stem)
+        has_pdf = pdf_path is not None
+        has_fulltext = text_path is not None
+        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf, has_fulltext,
+                                     pdf_path=pdf_path, text_path=text_path)
         items.append({
             'title': title, 'year': year, 'pubdate': pubdate, 'topic': topic,
             'task': task, 'has_pdf': has_pdf, 'has_fulltext': has_fulltext,
@@ -184,24 +203,45 @@ def scan_cards(task_map):
     return items, {'same_title_multi_doi': same_title_multi_doi}
 
 def patch_cards_with_links():
-    """给尚无「下载链接」字段的元数据卡片补上一行，使单篇卡片自包含。"""
+    """给元数据卡片补「下载链接」区块；补下载成功后刷新已有区块的本地 PDF/全文文本链接。"""
     patched = 0
+    pdf_by_stem, text_by_stem = _build_asset_index()
     for md in ROOT.rglob('*.md'):
         if md.name in ('全任务成果清单.html', '采集归档验收报告.html'):
             continue
         if any(part == wp.QUARANTINE_DIR for part in md.parts):
             continue
         text = md.read_text(encoding='utf-8', errors='replace')
+        pdf_path = md.with_suffix('.pdf') if md.with_suffix('.pdf').exists() else pdf_by_stem.get(md.stem)
+        text_path = md.with_suffix('.fulltext.md') if md.with_suffix('.fulltext.md').exists() else text_by_stem.get(md.stem)
+        has_pdf, has_fulltext = pdf_path is not None, text_path is not None
         if '## 下载链接' in text:
+            # 已有链接区块：只有当新拿到本地 PDF / 全文文本且区块尚未包含时才更新
+            m_blk = re.search(r'## 下载链接\n(.*?)(?=\n## |\Z)', text, re.S)
+            old_blk = m_blk.group(1) if m_blk else ''
+            need_pdf = has_pdf and '本地PDF' not in old_blk
+            need_text = has_fulltext and '全文文本' not in old_blk
+            if not (need_pdf or need_text):
+                continue
+            doi = pmid = pmcid = orig_url = ''
+            m = re.search(r'- DOI[：:]\s*(.+)', text); doi = m.group(1).strip() if m else ''
+            m = re.search(r'PMID[：:]\s*(\d+)', text); pmid = m.group(1) if m else ''
+            m = re.search(r'PMCID[：:]\s*(PMC\d+)', text); pmcid = m.group(1) if m else ''
+            m = re.search(r'- 原文链接[：:]\s*(https?://\S+)', text); orig_url = m.group(1).strip() if m else ''
+            links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf, has_fulltext,
+                                         pdf_path=pdf_path, text_path=text_path)
+            new_blk = '\n' + '\n'.join(f'- [{lab}]({url})' for lab, url in links) + '\n'
+            text = text[:m_blk.start(1)] + new_blk + text[m_blk.end(1):]
+            md.write_text(text, encoding='utf-8')
+            patched += 1
             continue
         doi = pmid = pmcid = orig_url = ''
         m = re.search(r'- DOI[：:]\s*(.+)', text); doi = m.group(1).strip() if m else ''
         m = re.search(r'PMID[：:]\s*(\d+)', text); pmid = m.group(1) if m else ''
         m = re.search(r'PMCID[：:]\s*(PMC\d+)', text); pmcid = m.group(1) if m else ''
         m = re.search(r'- 原文链接[：:]\s*(https?://\S+)', text); orig_url = m.group(1).strip() if m else ''
-        has_pdf = md.with_suffix('.pdf').exists()
-        has_fulltext = md.with_suffix('.fulltext.md').exists()
-        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf, has_fulltext)
+        links = build_download_links(md, doi, pmid, pmcid, orig_url, has_pdf, has_fulltext,
+                                     pdf_path=pdf_path, text_path=text_path)
         if not links:
             continue
         block = '\n## 下载链接\n\n' + '\n'.join(f'- [{lab}]({url})' for lab, url in links) + '\n'

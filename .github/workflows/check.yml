@@ -33,6 +33,9 @@ jobs:
           python -m unittest test_daily_watch -v
           python -m unittest test_coverage -v
           python -m unittest test_paths -v
+          # 2027-01-01 v3：流水线定义/门禁 + 真实 HTTP 接口集成测试（依赖仓库内 web/ 静态资源）
+          python -m unittest test_workflow -v
+          python -m unittest test_web_api -v
 
       # 2026-12-27：以下 10 个模块此前不在 CI 里（80 项），恰好覆盖 P1 数据层与 harvest
       - name: 数据层与采集套件（harvest / quality_gate / dw_*）
@@ -49,6 +52,8 @@ jobs:
           python -m unittest test_contact_email -v
           python -m unittest test_cleanup_tools -v
           python -m unittest test_aux_tools -v
+          # 2027-01-01：凌晨会话新增的补下载链路测试纳入 CI
+          python -m unittest test_collection_shape -v
 
       - name: StudyLab 脚本套件（模块在仓库外，缺失则跳过）
         run: |

@@ -31,11 +31,66 @@ import time
 
 import paths
 import workbench_paths as _wp
+import workflow
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 _RELAUNCH = {}
 CONFIG_PATH = os.path.join(BASE, "config.json")
 INDEX_PATH = os.path.join(BASE, "index.html")
+# 2027-01-01 v3：前端拆成 index.html 壳 + web/ 静态资源（app.css / app.js），
+# 由本地服务按白名单扩展名提供；file:// 静态预览仍可通过相对路径加载
+WEB_DIR = os.path.join(BASE, "web")
+_STATIC_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".json": "application/json; charset=utf-8",
+}
+_STATIC_CACHE = {}  # name -> (mtime, size, bytes)，按 mtime+size 失效
+
+_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+
+
+def _host_header_ok(value, port):
+    """Host 头必须是环回地址 + 本服务端口（可写 localhost / 127.0.0.1 / [::1]）。"""
+    value = (value or "").strip().lower()
+    if not value or "@" in value:
+        return False
+    try:
+        p = urllib.parse.urlparse("http://" + value)
+        host = (p.hostname or "").lower()
+        pport = p.port
+    except ValueError:
+        return False
+    if p.path not in ("", "/") or p.username or p.password:
+        return False
+    if host not in _LOOPBACK_NAMES:
+        return False
+    if pport is None:
+        pport = 80
+    return pport == port
+
+
+def _origin_allowed(origin, port):
+    """Origin 必须是本机页面：scheme 为 http(s)，主机为环回，端口等于服务端口。"""
+    origin = (origin or "").strip().lower()
+    if not origin or origin == "null":
+        return False
+    try:
+        o = urllib.parse.urlparse(origin)
+        host = (o.hostname or "").lower()
+        pport = o.port
+    except ValueError:
+        return False
+    if o.scheme not in ("http", "https") or host not in _LOOPBACK_NAMES:
+        return False
+    if pport is None:
+        pport = 443 if o.scheme == "https" else 80
+    return pport == port
+
+
 # 2026-12-03 优化：配置按 mtime 缓存（参照 gethomepage 的配置热加载思路），
 # 改 config.json 立即生效，同时避免每个请求都重读磁盘
 _CFG_CACHE = {"mtime": None, "cfg": None}
@@ -43,13 +98,19 @@ _CFG_CACHE = {"mtime": None, "cfg": None}
 _INDEX_CACHE = {"mtime": None, "body": None}
 # 技能索引 1MB+，按 mtime 缓存条数；只读，不参与启动
 _SKILLS_CACHE = {"mtime": None, "count": None}
+# 端口探测缓存（2027-01-01）：check_port 结果缓存 2 秒，避免每次轮询卡 250ms
+_PORT_CACHE = {}
+_PORT_CACHE_LOCK = threading.Lock()
+_PORT_CACHE_TTL = 2.0
 
 # 2026-12-03 优化：写作进度上云——10 阶段勾选存服务端 state.json（原子写），
 # 清浏览器缓存 / 换浏览器不丢失；file:// 静态预览仍由前端 localStorage 兜底
 # 2026-12-06：按课题（project）分桶，与 Obsidian 的 project 字段对齐；
 # 旧格式 {"stages": {...}} 首次读取时自动迁移到「默认」课题，不丢已有勾选。
 STATE_PATH = os.path.join(BASE, "state.json")
-_STATE_LOCK = threading.Lock()
+# 2027-01-01：改 RLock —— save/import/reset 必须在同一个锁内完成「读-改-写」，
+# 旧版只在 os.replace 时加锁，两个并发请求会各自读到旧快照后互相覆盖。
+_STATE_LOCK = threading.RLock()
 _STAGE_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
 _PROJECT_RE = re.compile(r"^[^\x00-\x1f\\/:*?\"<>|]{1,40}$")
 _MAX_PROJECTS = 24
@@ -77,6 +138,7 @@ def _normalize_state(raw):
             stages = proj.get("stages")
             projects[str(name)] = {
                 "stages": stages if isinstance(stages, dict) else {},
+                "notes": workflow.normalize_notes(proj.get("notes")),
                 "saved_at": proj.get("saved_at"),
             }
         current = str(raw.get("current") or "")
@@ -86,7 +148,8 @@ def _normalize_state(raw):
     if isinstance(raw.get("stages"), dict):
         return {"current": _DEFAULT_PROJECT,
                 "projects": {_DEFAULT_PROJECT: {
-                    "stages": raw["stages"], "saved_at": raw.get("saved_at")}}}
+                    "stages": raw["stages"], "notes": {},
+                    "saved_at": raw.get("saved_at")}}}
     return {"current": "", "projects": {}}
 
 
@@ -100,20 +163,32 @@ def _clean_project(name):
 
 
 def load_pipeline_state(project=None):
-    """读取某个课题的进度；不传 project 则读当前课题。"""
+    """读取某个课题的进度、备注与门禁状态；不传 project 则读当前课题。"""
     state = _normalize_state(_read_state_raw())
     name = _clean_project(project) if project else state["current"]
-    proj = state["projects"].get(name) or {"stages": {}, "saved_at": None}
+    proj = state["projects"].get(name) or {"stages": {}, "notes": {}, "saved_at": None}
+    stages = dict(proj.get("stages") or {})
     return {
         "project": name,
-        "stages": dict(proj.get("stages") or {}),
+        "stages": stages,
+        "notes": dict(proj.get("notes") or {}),
         "saved_at": proj.get("saved_at"),
         "projects": sorted(state["projects"]),
+        # 2027-01-01：阶段定义由 /api/workflow 下发，这里只回计算结果
+        "progress": workflow.progress(stages),
+        "gates": workflow.gate_status(stages),
     }
 
 
-def save_pipeline_state(stages, project=None):
-    """校验并原子写入某个课题的进度。返回 {project, saved_at, projects}。"""
+def save_pipeline_state(stages, project=None, notes=None, hard_gates=False):
+    """校验并原子写入某个课题的进度（可选每阶段备注）。
+
+    整个「读-改-写」都在 _STATE_LOCK 内完成，两个并发请求不会互相覆盖。
+    notes=None 表示不改备注（兼容只发 stages 的旧客户端）；传 {} 才是清空备注。
+    hard_gates=True（config.meta.hard_gates）时启用硬门禁：
+    新勾某道门禁但前置不满足 → ValueError，写入被拒绝。
+    返回 {project, saved_at, projects, notes_count}。
+    """
     if not isinstance(stages, dict):
         raise ValueError("stages 必须是对象")
     clean = {}
@@ -126,38 +201,48 @@ def save_pipeline_state(stages, project=None):
         clean[ks] = v
         if len(clean) > 64:
             raise ValueError("阶段数量超过上限 64")
-    state = _normalize_state(_read_state_raw())
-    name = _clean_project(project or state["current"] or _DEFAULT_PROJECT)
-    if name not in state["projects"] and len(state["projects"]) >= _MAX_PROJECTS:
-        raise ValueError("课题数量超过上限 %d" % _MAX_PROJECTS)
-    saved_at = time.time()
-    state["projects"][name] = {"stages": clean, "saved_at": saved_at}
-    state["current"] = name
-    payload = json.dumps(state, ensure_ascii=False).encode("utf-8")
-    if len(payload) > 65536:
-        raise ValueError("状态体积超过上限")
-    # 临时文件与 state.json 同目录：os.replace 才能原子替换（跨盘会 WinError 17）
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STATE_PATH) or BASE,
-                               prefix=".state-", suffix=".tmp")
-    try:
-        os.write(fd, payload)
-        os.close(fd)
-        fd = -1
-        with _STATE_LOCK:
+    clean_notes = workflow.clean_notes(notes) if notes is not None else None
+    with _STATE_LOCK:
+        state = _normalize_state(_read_state_raw())
+        name = _clean_project(project or state["current"] or _DEFAULT_PROJECT)
+        if name not in state["projects"] and len(state["projects"]) >= _MAX_PROJECTS:
+            raise ValueError("课题数量超过上限 %d" % _MAX_PROJECTS)
+        saved_at = time.time()
+        prev = state["projects"].get(name) or {}
+        if hard_gates:
+            workflow.enforce_gates(prev.get("stages") or {}, clean)
+        final_notes = (clean_notes if clean_notes is not None
+                       else dict(prev.get("notes") or {}))
+        state["projects"][name] = {"stages": clean, "notes": final_notes,
+                                   "saved_at": saved_at}
+        state["current"] = name
+        payload = json.dumps(state, ensure_ascii=False).encode("utf-8")
+        if len(payload) > 65536:
+            raise ValueError("状态体积超过上限")
+        # 临时文件与 state.json 同目录：os.replace 才能原子替换（跨盘会 WinError 17）
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STATE_PATH) or BASE,
+                                   prefix=".state-", suffix=".tmp")
+        try:
+            os.write(fd, payload)
+            os.close(fd)
+            fd = -1
             os.replace(tmp, STATE_PATH)
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
     return {"project": name, "saved_at": saved_at,
-            "projects": sorted(state["projects"])}
+            "projects": sorted(state["projects"]),
+            "notes_count": len(final_notes),
+            "progress": workflow.progress(clean),
+            "gates": workflow.gate_status(clean)}
 
 
 def load_config():
@@ -188,9 +273,54 @@ def tool_ok(tool):
     return not interp or os.path.isfile(interp)
 
 
+def _running_ports(cfg):
+    """2027-01-01：并行 + 短 TTL 缓存探测 check_port。
+
+    旧版逐个串行探测，一次不通的端口要等满 0.25s 超时（实测 /api/health
+    与 /api/ping 各 260ms）。本机 8776 常关，页面每 15 秒刷新都会卡一次。
+    现在并发探测、结果缓存 2 秒；启动工具后主动清缓存。
+    """
+    tools = cfg.get("tools", [])
+    wanted = sorted({int(t["check_port"]) for t in tools
+                     if t.get("check_port") and tool_ok(t)})
+    if not wanted:
+        return {}
+    now = time.monotonic()
+    out, todo = {}, []
+    with _PORT_CACHE_LOCK:
+        for p in wanted:
+            hit = _PORT_CACHE.get(p)
+            if hit and now - hit[0] < _PORT_CACHE_TTL:
+                out[p] = hit[1]
+            else:
+                todo.append(p)
+    if todo:
+        results = {}
+
+        def _one(port):
+            try:
+                # 环回端口若在监听，握手是毫秒级；0.08s 足够，未监听时不必等满 0.25s
+                results[port] = port_in_use(port, timeout=0.08)
+            except OSError:
+                results[port] = False
+
+        threads = [threading.Thread(target=_one, args=(p,), daemon=True) for p in todo]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        stamp = time.monotonic()
+        with _PORT_CACHE_LOCK:
+            for p in todo:
+                _PORT_CACHE[p] = (stamp, bool(results.get(p)))
+        out.update({p: bool(results.get(p)) for p in todo})
+    return out
+
+
 def health(cfg):
     # 2026-12-03 优化（借鉴 gethomepage siteMonitor）：登记了 check_port 的服务
     # 额外探测运行状态，页面直接显示「运行中」
+    running = _running_ports(cfg)
     return {
         "ok": True,
         "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -205,17 +335,42 @@ def health(cfg):
                 "desc": t.get("desc", ""),
                 "path": t.get("path", ""),
                 "ok": tool_ok(t),
-                "running": (port_in_use(t["check_port"])
-                            if t.get("check_port") and tool_ok(t) else False),
+                "running": bool(running.get(int(t["check_port"]), False))
+                if t.get("check_port") and tool_ok(t) else False,
             }
             for t in cfg["tools"]
         ],
     }
 
 
-def port_in_use(port):
+def health_brief(cfg):
+    """给页面的精简版健康信息（2027-01-01）：只回 id/ok/running 与汇总。
+
+    完整版 health() 带 name/desc/path（约 13 KB），页面已从 /api/tools 拿到
+    这些静态字段；每 15 秒轮询只需要状态位。
+    """
+    running = _running_ports(cfg)
+    tools = []
+    for t in cfg["tools"]:
+        ok = tool_ok(t)
+        cp = t.get("check_port")
+        tools.append({
+            "id": t["id"],
+            "ok": ok,
+            "running": bool(ok and cp and running.get(int(cp), False)),
+        })
+    return {
+        "ok": True,
+        "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "ok_count": sum(1 for r in tools if r["ok"]),
+        "total": len(tools),
+        "tools": tools,
+    }
+
+
+def port_in_use(port, timeout=0.25):
     s = socket.socket()
-    s.settimeout(0.25)
+    s.settimeout(timeout)
     try:
         return s.connect_ex(("127.0.0.1", int(port))) == 0
     finally:
@@ -702,9 +857,18 @@ def _ops_today_items(parts):
     for tag, hd in (("全量体检", parts["health_full"]), ("快速体检", parts["health_quick"])):
         if not hd:
             continue
+        detail = hd.get("detail") or {}
         bad = list(dict.fromkeys((hd.get("down") or []) + (hd.get("degraded") or [])))
-        if bad:
-            add("dep_" + tag, "warn", "%s异常：%s" % (tag, "、".join(bad)),
+        # 2027-01-01：Zotero 未启动是环境状态，不是故障——文案区分，避免虚惊
+        not_running = [n for n in bad if "未启动" in str(detail.get(n) or "")]
+        real_bad = [n for n in bad if n not in not_running]
+        for n in not_running:
+            add("dep_idle_" + tag + n, "info",
+                "%s：%s 未启动（Zotero 不在运行，非故障；启动后自动恢复）" % (tag, n),
+                "检查于 %s" % (hd.get("checked_at") or "未知"),
+                "goto_telemetry", "查看遥测", str(hd.get("checked_at") or ""))
+        if real_bad:
+            add("dep_" + tag, "warn", "%s异常：%s" % (tag, "、".join(real_bad)),
                 "检查于 %s" % (hd.get("checked_at") or "未知"),
                 "goto_telemetry", "查看遥测", str(hd.get("checked_at") or ""))
 
@@ -749,6 +913,17 @@ def _ops_today_items(parts):
     return items
 
 
+_HARVEST_ROW_KEYS = ("run_id", "base_date", "total_duration_s", "pdf_ok", "pdf_fail",
+                     "quarantined", "raw", "fresh", "regression_warnings")
+_EVAL_ROW_KEYS = ("run_id", "date", "duration_s", "zotero", "eval",
+                  "alerts", "regression_warnings")
+
+
+def _slim_row(row, keys):
+    """只保留白名单字段；缺失的键不补，保持原始语义。"""
+    return {k: row[k] for k in keys if k in row}
+
+
 def ops_snapshot(cfg):
     """只读聚合：今日待办 / 管道遥测 / 隔离复核队列，供页面一次拉取。"""
     state = _wp.STATE_DIR
@@ -768,7 +943,7 @@ def ops_snapshot(cfg):
     if isinstance(e_raw, dict):
         e_raw = e_raw.get("history") or []
     parts["eval_metrics"] = [h for h in e_raw if isinstance(h, dict)] if isinstance(e_raw, list) else []
-    parts["cards"] = _ops_quarantine_cards()
+    parts["cards"] = _ops_quarantine_cards(12)
     parts["data_layer"] = _ops_data_layer()
 
     recent = parts["metrics"][-7:]
@@ -794,11 +969,15 @@ def ops_snapshot(cfg):
     cd = _read_json_quiet(str(state / "domain_cooldown.json")) or {}
     oa = _read_json_quiet(str(state / "oa_hits.json")) or {}
     harvest = _read_json_quiet(str(state / "harvest_state.json")) or {}
+    # 2027-01-01：载荷瘦身——只下发页面真正渲染的字段（原样回传 14 次完整记录
+    # 约 33 KB，其中 host_policy / 长摘要等页面并不使用）
+    harvest_rows = parts["metrics"][-14:]
+    eval_rows = parts["eval_metrics"][-14:]
     return {
         "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "today": _ops_today_items(parts),
         "telemetry": {
-            "history": parts["metrics"][-14:],
+            "history": [_slim_row(h, _HARVEST_ROW_KEYS) for h in harvest_rows],
             "baseline": {
                 "count": len(recent),
                 "duration_s": median_of("total_duration_s"),
@@ -818,7 +997,7 @@ def ops_snapshot(cfg):
                 "quarantined": harvest.get("quarantined"),
                 "source_stat": harvest.get("source_stat") or {},
             },
-            "eval_history": parts["eval_metrics"][-14:],
+            "eval_history": [_slim_row(h, _EVAL_ROW_KEYS) for h in eval_rows],
             "eval_baseline": {
                 "count": len(eval_recent),
                 "duration_s": median_of("duration_s", eval_recent),
@@ -897,26 +1076,77 @@ def ops_action(data):
                     if not _STAGE_KEY_RE.match(ks) or not isinstance(v, bool):
                         raise ValueError("非法阶段项: " + ks)
                     c_stages[ks] = v
-                clean["projects"][pname] = {"stages": c_stages, "saved_at": now}
+                c_notes = workflow.normalize_notes(
+                    item.get("notes") if isinstance(item, dict) else None)
+                clean["projects"][pname] = {"stages": c_stages, "notes": c_notes,
+                                            "saved_at": now}
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         cur = str(payload.get("current") or "").strip()
         clean["current"] = cur if cur in clean["projects"] else (
             sorted(clean["projects"])[0] if clean["projects"] else _DEFAULT_PROJECT)
-        backup = _ops_backup_state()
-        _ops_write_state(clean)
+        with _STATE_LOCK:
+            backup = _ops_backup_state()
+            _ops_write_state(clean)
         _ops_audit("import_state", {"backup": backup, "projects": sorted(clean["projects"])})
         return {"ok": True, "backup": backup, "projects": sorted(clean["projects"])}
     if action == "reset_stages":
-        state = _normalize_state(_read_state_raw())
-        name = _clean_project(str(data.get("project") or "")) if data.get("project") else state["current"]
-        if name not in state["projects"]:
-            return {"ok": False, "error": "课题不存在: " + name}
-        backup = _ops_backup_state()
-        state["projects"][name] = {"stages": {}, "saved_at": time.time()}
-        _ops_write_state(state)
+        with _STATE_LOCK:
+            state = _normalize_state(_read_state_raw())
+            try:
+                name = (_clean_project(str(data.get("project") or ""))
+                        if data.get("project") else state["current"])
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if name not in state["projects"]:
+                return {"ok": False, "error": "课题不存在: " + name}
+            backup = _ops_backup_state()
+            # 2027-01-01：清空进度同时清空该课题的备注，避免旧证据挂在新进度上
+            state["projects"][name] = {"stages": {}, "notes": {}, "saved_at": time.time()}
+            _ops_write_state(state)
         _ops_audit("reset_stages", {"project": name, "backup": backup})
         return {"ok": True, "project": name, "backup": backup}
+    if action == "rename_project":
+        with _STATE_LOCK:
+            state = _normalize_state(_read_state_raw())
+            try:
+                old_name = _clean_project(str(data.get("project") or "") or state["current"])
+                new_name = _clean_project(str(data.get("new_name") or ""))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if old_name not in state["projects"]:
+                return {"ok": False, "error": "课题不存在: " + old_name}
+            if new_name == old_name:
+                return {"ok": False, "error": "新名称与原名称相同"}
+            if new_name in state["projects"]:
+                return {"ok": False, "error": "课题已存在: " + new_name}
+            backup = _ops_backup_state()
+            state["projects"][new_name] = state["projects"].pop(old_name)
+            if state["current"] == old_name:
+                state["current"] = new_name
+            _ops_write_state(state)
+        _ops_audit("rename_project", {"from": old_name, "to": new_name, "backup": backup})
+        return {"ok": True, "project": new_name, "from": old_name,
+                "backup": backup, "projects": sorted(state["projects"])}
+    if action == "delete_project":
+        with _STATE_LOCK:
+            state = _normalize_state(_read_state_raw())
+            try:
+                name = _clean_project(str(data.get("project") or "") or state["current"])
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if name not in state["projects"]:
+                return {"ok": False, "error": "课题不存在: " + name}
+            if len(state["projects"]) <= 1:
+                return {"ok": False, "error": "至少保留一个课题"}
+            backup = _ops_backup_state()
+            state["projects"].pop(name, None)
+            if state["current"] == name:
+                state["current"] = sorted(state["projects"])[0]
+            _ops_write_state(state)
+        _ops_audit("delete_project", {"project": name, "backup": backup})
+        return {"ok": True, "project": name, "current": state["current"],
+                "projects": sorted(state["projects"]), "backup": backup}
     return {"ok": False, "error": "不支持的操作"}
 
 
@@ -954,6 +1184,9 @@ def launch(tool):
     else:
         raise RuntimeError("未知类型: " + str(kind))
     _RELAUNCH[tid] = stamp
+    # 刚启动的服务可能是 check_port 类，清掉端口缓存让下次健康检查立即看到「运行中」
+    with _PORT_CACHE_LOCK:
+        _PORT_CACHE.clear()
     return {"ok": True, "id": tid, "name": tool["name"]}
 
 
@@ -971,20 +1204,40 @@ def read_index():
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    # 不暴露 Python 版本（旧版响应头是 Server: BaseHTTP/0.6 Python/3.13.14）
+    server_version = "ResearchWorkbench"
+    sys_version = ""
+
     def log_message(self, fmt, *args):
         print("[%s] %s" % (datetime.datetime.now().strftime("%H:%M:%S"), fmt % args))
 
-    def _send(self, code, obj, content_type="application/json; charset=utf-8"):
+    def _send(self, code, obj, content_type="application/json; charset=utf-8", extra=None):
         if isinstance(obj, bytes):
             body = obj
         elif isinstance(obj, (dict, list)):
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         else:
             body = str(obj).encode("utf-8")
+        extra = extra or {}
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        # extra 里可覆盖 Cache-Control（静态资源用 no-cache + ETag 协商），避免重复头
+        if "Cache-Control" not in extra:
+            self.send_header("Cache-Control", "no-store")
+        # 2027-01-01 安全响应头：本地服务也按浏览器最佳实践收口
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if content_type.startswith("text/html"):
+            # 前端脚本全部外置到 /web/app.js，CSP 可以禁掉内联脚本
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+                "form-action 'none'; frame-ancestors 'none'")
+        for key, value in extra.items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -997,6 +1250,57 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _drain_body(self):
+        """拒绝请求前把已声明的小请求体读掉：Windows 上不读完就关连接会发 RST，
+        客户端读响应时可能收到 ConnectionAbortedError（而不是干净的 403）。"""
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+        except (TypeError, ValueError):
+            return
+        if 0 < n <= _MAX_BODY:
+            try:
+                self.rfile.read(n)
+            except OSError:
+                pass
+
+    def _serve_static(self, raw_name):
+        """提供 /web/ 下的前端静态资源：仅限白名单扩展名与单层文件名，防目录穿越。"""
+        name = urllib.parse.unquote(raw_name or "")
+        if (not name or "/" in name or "\\" in name or ".." in name
+                or not re.match(r"^[A-Za-z0-9_.-]+$", name)):
+            self._send(404, {"error": "not found"})
+            return
+        ctype = _STATIC_TYPES.get(os.path.splitext(name)[1].lower())
+        if not ctype:
+            self._send(404, {"error": "not found"})
+            return
+        full = os.path.join(WEB_DIR, name)
+        try:
+            st = os.stat(full)
+        except OSError:
+            self._send(404, {"error": "not found"})
+            return
+        cached = _STATIC_CACHE.get(name)
+        if not cached or cached[0] != st.st_mtime or cached[1] != st.st_size:
+            try:
+                with open(full, "rb") as f:
+                    body = f.read()
+            except OSError:
+                self._send(404, {"error": "not found"})
+                return
+            cached = (st.st_mtime, st.st_size, body)
+            _STATIC_CACHE[name] = cached
+        etag = 'W/"%d-%d"' % (int(st.st_mtime), st.st_size)
+        if (self.headers.get("If-None-Match") or "").strip() == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+        # 改完刷新即生效：no-cache + ETag 协商，不靠强缓存
+        self._send(200, cached[2], ctype,
+                   extra={"ETag": etag, "Cache-Control": "no-cache"})
+
     def do_GET(self):
         cfg = load_config()
         parsed = urllib.parse.urlparse(self.path)
@@ -1004,8 +1308,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._send(200, read_index(), "text/html; charset=utf-8")
             return
+        if path.startswith("/web/"):
+            self._serve_static(path[len("/web/"):])
+            return
         if path == "/api/health":
-            self._send(200, health(cfg))
+            # 2027-01-01：默认精简（第 15 秒轮询用）；?full=1 回完整版（含 name/desc/path）
+            qs = urllib.parse.parse_qs(parsed.query)
+            full = (qs.get("full") or [""])[0] in ("1", "true")
+            self._send(200, health(cfg) if full else health_brief(cfg))
             return
         if path == "/api/dashboard":
             # 2026-12-06：今日概况（只读聚合，不启动、不写盘）
@@ -1015,7 +1325,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(200, {"error": str(exc)[:200]})
             return
         if path == "/api/ping":
-            self._send(200, {"ok": True, "time": health(cfg)["time"]})
+            # 2027-01-01：旧版这里调 health(cfg) 只为取时间，实测 260ms；现在直接回
+            self._send(200, {"ok": True,
+                             "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+            return
+        if path == "/api/workflow":
+            # 2027-01-01：写作流水线定义（单一事实来源），前端不再硬编码阶段表
+            wf = workflow.workflow_definition()
+            wf["hard_gates"] = bool(cfg["meta"].get("hard_gates"))
+            self._send(200, wf)
+            return
+        if path == "/api/version":
+            self._send(200, {"name": cfg.get("meta", {}).get("name", "科研工作台"),
+                             "version": "3", "api": 3,
+                             "features": ["workflow", "notes", "gates", "brief-health",
+                                          "static-web"]})
             return
         if path == "/api/tools":
             # 2026-12-04：技能选型罗盘随工具表一起下发。
@@ -1048,17 +1372,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         # 2026-12-03 安全加固（防 DNS rebinding / 跨站驱动启动）：
-        # 写操作只接受本机页面发起的请求（Origin/Host 必须是环回地址）
-        origin = (self.headers.get("Origin") or "").strip().lower()
+        # 写操作只接受本机页面发起的请求。2027-01-01 修正：旧版只认配置里的
+        # 127.0.0.1:端口，用户用 http://localhost:8777 打开页面时 Origin 为
+        # localhost:8777 会被 403，导致所有按钮静默失败——现在环回三种写法都认。
         host = (self.headers.get("Host") or "").strip().lower()
+        origin = (self.headers.get("Origin") or "").strip().lower()
         cfg = load_config()
-        allowed = "%s:%s" % (cfg["meta"].get("host", "127.0.0.1"),
-                             cfg["meta"].get("port", 8777))
-        if origin and not origin.endswith("://" + allowed):
-            self._send(403, {"ok": False, "error": "来源不是本机页面，已拒绝"})
-            return
-        if not origin and host != allowed:
+        port = int(cfg["meta"].get("port", 8777))
+        if not _host_header_ok(host, port):
+            self._drain_body()
             self._send(403, {"ok": False, "error": "Host 非本机服务地址，已拒绝"})
+            return
+        if origin and not _origin_allowed(origin, port):
+            self._drain_body()
+            self._send(403, {"ok": False, "error": "来源不是本机页面，已拒绝"})
             return
         try:
             body_len = int(self.headers.get("Content-Length", 0))
@@ -1082,15 +1409,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/api/pipeline":
             # 2026-12-06：按课题保存（白名单键 + 布尔值 + 原子写）
+            # 2027-01-01：可选 notes（每阶段证据/备注）；不传则保留原备注
             try:
-                saved = save_pipeline_state(data.get("stages"), data.get("project"))
+                notes = data.get("notes") if "notes" in data else None
+                hard = bool(cfg["meta"].get("hard_gates"))
+                saved = save_pipeline_state(data.get("stages"),
+                                            data.get("project"), notes,
+                                            hard_gates=hard)
             except (ValueError, TypeError, OSError) as exc:
                 self._send(400, {"ok": False, "error": str(exc)})
                 return
             self._send(200, dict(saved, ok=True))
             return
         if path == "/api/ops/action":
-            # 2026-12-25：受控动作（复核决定 / 失败队列补入），沿用上方本机来源校验
+            # 2026-12-25：受控动作（复核决定 / 失败队列补入 / 课题管理），沿用上方本机来源校验
             try:
                 self._send(200, ops_action(data))
             except (ValueError, TypeError, OSError) as exc:

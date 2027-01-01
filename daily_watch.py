@@ -396,7 +396,8 @@ def _archive_report_if_exists(report_path: Path) -> None:
 
 def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
                   unsure_n: int, zotero: dict,
-                  note: str | None = None) -> None:
+                  note: str | None = None,
+                  window_label: str | None = None) -> None:
     """写日报（思考型产物，每篇带判断依据与证据原文）。
 
     独立出来让 _eval_and_report 的每一条退出路径都能落盘，而不用把
@@ -431,7 +432,7 @@ def _write_report(top, judged_n: int, keeps_n: int, skips_n: int,
     if note:
         report += [note, ""]
     report += [
-              f"候选 {judged_n} 篇（近 3 年，雷达关键词）｜"
+              f"候选 {judged_n} 篇（{window_label or '近 3 年'}，雷达关键词）｜"
               f"keep={keeps_n} skip={skips_n} unsure={unsure_n}", "",
               f"评估模型 {_model_label()}（本地 CPU，逐篇判断）；"
               "novelty 必须有摘要原文支撑，脑补一律标'摘要未涉及'。",
@@ -509,7 +510,8 @@ def _append_rerun_hint(failed_kws: list[str]) -> None:
 def _eval_and_report(candidates: list[dict], top_limit: int = 3,
                      focus_chlorella: bool = False,
                      prefer_english: bool = False,
-                     note: str | None = None) -> dict:
+                     note: str | None = None,
+                     window_label: str | None = None) -> dict:
     """逐篇评估 → 精选 → 写日报。这是「思考型」环节。
 
     每条退出路径都调 _write_report：任一环节崩了日报仍落盘，
@@ -519,6 +521,10 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
     """
     _empty = {"ok": 0, "failed": 0, "skipped": 0, "notes": 0}
 
+    def _report(*args, **kwargs):
+        kwargs.setdefault("window_label", window_label)
+        _write_report(*args, **kwargs)
+
     def _merge_note(extra: str | None) -> str | None:
         if note and extra:
             return note + "\n\n" + extra
@@ -526,7 +532,7 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
     if not candidates:
         log("  候选池为空，跳过评估")
         # 仍写一份空日报，让"今天没捞到东西"有记录可查，而不是静默无产出
-        _write_report([], 0, 0, 0, 0, _empty,
+        _report([], 0, 0, 0, 0, _empty,
                       note=_merge_note("今日无候选——检索未捞到文献。"))
         return {"status": "skipped", "candidates": 0, "top": []}
 
@@ -546,13 +552,13 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
         import paper_eval
     except Exception as e:
         log(f"  ✗ paper_eval 导入失败: {e}")
-        _write_report([], len(candidates), 0, 0, 0, _empty,
+        _report([], len(candidates), 0, 0, 0, _empty,
                       note=_merge_note(f"评估未进行：paper_eval 导入失败（{str(e)[:80]}）。"))
         return {"status": "error", "candidates": len(candidates), "top": []}
 
     if not _ensure_ollama():
         log("  ✗ Ollama 离线，评估跳过（候选已落 inbox，可手动 lit ingest）")
-        _write_report([], len(candidates), 0, 0, 0, _empty,
+        _report([], len(candidates), 0, 0, 0, _empty,
                       note=_merge_note("评估未进行：Ollama 离线，候选已落 inbox，可手动 lit ingest。"))
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
@@ -563,7 +569,7 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
     probe = getattr(getattr(paper_eval, "L", None), "ollama_alive", None)
     if probe is not None and not probe():
         log("  ⚠ Ollama 在线但 litlib 探测失败（可能正在换驻模型），评估跳过")
-        _write_report([], len(candidates), 0, 0, 0, _empty,
+        _report([], len(candidates), 0, 0, 0, _empty,
                       note=_merge_note("评估未进行：Ollama 正在换驻模型，候选已落 inbox，可稍后手动 lit ingest。"))
         return {"status": "ollama_offline", "candidates": len(candidates), "top": []}
 
@@ -628,9 +634,17 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
                 r = paper_fetch.fetch_fulltext(src)
             except Exception as e:
                 r = {"ok": False, "error": str(e)[:120]}
-            if not _fulltext_usable(r):
+            # _fulltext_usable 对任何 ok=False 都返回 False；只有 ok=True 才是
+            # 真正的「错误页/过短」伪装成功。12-31 实测把 5 篇非 OA 的真实诊断
+            #（「EBI 有收录，但非 OA 论文」/ Firecrawl 不可用）覆写成
+            #「获取结果不可用（错误页或过短：? 字符）」，掩盖了根因。
+            if r.get("ok") and not _fulltext_usable(r):
                 r = {"ok": False,
                      "error": f"获取结果不可用（错误页或过短：{r.get('chars', '?')} 字符）"}
+            elif not r.get("ok"):
+                r = dict(r)
+                if not r.get("error"):
+                    r["error"] = "全文获取失败（无详细诊断）"
             p["fulltext"] = r
             if r.get("ok"):
                 log(f"    ✓ {src} → {r['chars']} 字符  {r['path']}")
@@ -663,7 +677,7 @@ def _eval_and_report(candidates: list[dict], top_limit: int = 3,
     except Exception as e:
         log(f"  ✗ Zotero 入库失败: {str(e)[:120]}")
 
-    _write_report(top, len(judged), keeps_n, skips_n, unsure_n, zotero, note=note)
+    _report(top, len(judged), keeps_n, skips_n, unsure_n, zotero, note=note)
     return {"status": "ok", "candidates": len(judged),
             "keeps": keeps_n, "skips": skips_n, "unsure": unsure_n,
             "prescreen": prescreen_stat, "eval_truncated": eval_truncated,
@@ -830,6 +844,58 @@ def _mcp_call(name: str, args: dict, retries: int = 2) -> dict:
     raise last or RuntimeError("MCP 调用失败（原因未知）")
 
 
+def _mcp_text(result) -> str:
+    """取 MCP 响应里 content[0].text；结构异常返回空串。"""
+    try:
+        return (result.get("result", {}) or {})["content"][0].get("text", "")
+    except Exception:
+        return ""
+
+
+def _mcp_list(result) -> list | None:
+    """把 MCP 列表类工具的返回解析成 list；形状认不出返回 None。
+
+    2026-12-28（DESIGN 5.36）：Zotero MCP 的 get_subcollections /
+    get_collection_items 响应从裸数组改成
+    `{"pagination": {...}, "results": [...]}`。旧代码只认裸数组——认不出时
+    `existing = {}` → 每次运行都重新 `create_collection`，12-27/28 两天在
+    「文献雷达」根下堆出 9 主题×12 套 + 日期×10 套共 111 个重复空分类。
+    形状兼容：裸 list / results / subcollections / items / collections /
+    data.results；**认不出返回 None，调用方不得据此新建或判空**。
+    """
+    text = _mcp_text(result)
+    if not isinstance(text, str):
+        return None
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for container in (data, data.get("data")):
+            if isinstance(container, list):
+                return container
+            if isinstance(container, dict):
+                for k in ("results", "subcollections", "items", "collections"):
+                    v = container.get(k)
+                    if isinstance(v, list):
+                        return v
+    return None
+
+
+def _mcp_obj(result) -> dict:
+    """把 MCP 对象类返回（如 create_collection）解析成 dict；失败返回 {}。"""
+    text = _mcp_text(result)
+    try:
+        data = json.loads(text) if isinstance(text, str) else {}
+    except (TypeError, ValueError):
+        return {}
+    if isinstance(data, dict):
+        return data.get("data") if isinstance(data.get("data"), dict) else data
+    return {}
+
+
 def _zotero_tree_identifiers(collection_key: str = "6EJMDI2M") -> tuple[set[str], int, int]:
     """递归拉取 Zotero 分类树（含日期/主题/方向子分类）的 DOI/PMID/PMCID。
 
@@ -852,14 +918,9 @@ def _zotero_tree_identifiers(collection_key: str = "6EJMDI2M") -> tuple[set[str]
         try:
             r = _mcp_call("get_collection_items", {"collectionKey": key, "limit": 500})
             calls += 1
-            content = (r.get("result", {}) or {}).get("content") or [{}]
-            text = content[0].get("text", "[]") if content else "[]"
-            if not isinstance(text, str):
-                log(f"  ⚠ 去重响应结构异常（text 非 str: {type(text).__name__}），退化为 skipExisting")
-                items: list = []
-            else:
-                items = json.loads(text)
-            if not isinstance(items, list):
+            items = _mcp_list(r)
+            if items is None:
+                log("  ⚠ 去重响应结构异常（形状认不出），跳过该分类条目，退化为 skipExisting")
                 items = []
             items_total += len(items)
             for it in items:
@@ -871,8 +932,8 @@ def _zotero_tree_identifiers(collection_key: str = "6EJMDI2M") -> tuple[set[str]
                         idents.add(v)
             rs = _mcp_call("get_subcollections", {"collectionKey": key})
             calls += 1
-            subs = json.loads((rs.get("result", {}) or {}).get("content", [{}])[0].get("text", "[]"))
-            if isinstance(subs, list):
+            subs = _mcp_list(rs)
+            if subs is not None:
                 for s in subs:
                     if isinstance(s, dict) and s.get("key"):
                         _walk(s["key"], depth + 1)
@@ -897,7 +958,8 @@ def _zotero_existing_ids(collection_key: str = "6EJMDI2M") -> set[str]:
             log(f"  ▸ 前置去重：Zotero 分类树 {n_cols} 类 / {n_items} 条 → "
                 f"{len(existing)} 个标识（本地缓存已刷新）")
             return existing
-        log(f"  ⚠ 前置去重拉取为空，改用本地缓存 {len(cached)} 个标识")
+        _why = "Zotero MCP 尚未就绪" if not _zotero_port_open() else "分类树暂无标识"
+        log(f"  ⚠ 前置去重拉取为空（{_why}），改用本地缓存 {len(cached)} 个标识")
         return cached
     except Exception as e:
         log(f"  ⚠ 前置去重拉取失败，改用本地缓存 {len(cached)} 个标识: {_mcp_error_brief(str(e), 160)}")
@@ -912,16 +974,18 @@ def _ensure_day_collection(parent_key: str, day: str) -> str | None:
     """
     try:
         r = _mcp_call("get_subcollections", {"collectionKey": parent_key})
-        subs = json.loads(r.get("result", {}).get("content", [{}])[0].get("text", "[]"))
-        if isinstance(subs, list):
-            for s in subs:
-                if s.get("name") == day and s.get("key"):
-                    return s["key"]
-        # 不存在则创建
+        subs = _mcp_list(r)
+        if subs is None:
+            # 形状认不出 → 不确定当天桶是否存在，**不建**（建了就是重复桶）
+            log("  ⚠ 日期子分类列表响应形状认不出，跳过日期桶（避免重复新建）")
+            return None
+        for s in subs:
+            if isinstance(s, dict) and s.get("name") == day and s.get("key"):
+                return s["key"]
+        # 已确认不存在才创建
         r2 = _mcp_call("create_collection", {
             "name": day, "parentCollection": parent_key})
-        data = json.loads(r2.get("result", {}).get("content", [{}])[0].get("text", "{}"))
-        return data.get("key")
+        return _mcp_obj(r2).get("key")
     except Exception as e:
         log(f"  ⚠ 日期子分类获取/创建失败，退化为父分类: {str(e)[:80]}")
         return None
@@ -937,13 +1001,17 @@ def _ensure_topic_collections(parent_key: str) -> dict:
     keys: dict = {}
     try:
         r = _mcp_call("get_subcollections", {"collectionKey": parent_key})
-        subs = json.loads(r.get("result", {}).get("content", [{}])[0].get("text", "[]"))
-        existing = ({s.get("name"): s.get("key") for s in subs
-                     if isinstance(s, dict) and s.get("name") and s.get("key")}
-                    if isinstance(subs, list) else {})
+        subs = _mcp_list(r)
     except Exception as e:
-        log(f"  ⚠ 主题子分类拉取失败（将尝试重建）: {str(e)[:60]}")
-        existing = {}
+        log(f"  ⚠ 主题子分类拉取失败，本次不建主题桶（避免重复新建）: {str(e)[:60]}")
+        return keys
+    if subs is None:
+        # 2026-12-28：形状认不出时旧代码 existing={} → 每次运行重建 9 个主题桶。
+        # 读不到就 fail closed：不建、不归类（缺归类可补，重复桶难清）。
+        log("  ⚠ 主题子分类列表响应形状认不出，本次不建主题桶（避免重复新建）")
+        return keys
+    existing = {s.get("name"): s.get("key") for s in subs
+                if isinstance(s, dict) and s.get("name") and s.get("key")}
     for name in names:
         if name in existing:
             keys[name] = existing[name]
@@ -951,7 +1019,7 @@ def _ensure_topic_collections(parent_key: str) -> dict:
         try:
             r2 = _mcp_call("create_collection", {
                 "name": name, "parentCollection": parent_key})
-            data = json.loads(r2.get("result", {}).get("content", [{}])[0].get("text", "{}"))
+            data = _mcp_obj(r2)
             if data.get("key"):
                 keys[name] = data["key"]
         except Exception as e:
@@ -1229,7 +1297,7 @@ def _write_thought_note(item_key: str | None, paper: dict) -> bool:
         j.get("why", "—"),
         "",
         "---",
-        "来源: daily_watch 定时任务（近 3 年滚动窗检索→逐篇评估→Top3 精选）",
+        "来源: daily_watch 定时任务（雷达关键词检索→逐篇评估→Top 精选）",
         _ft_line,
     ]
     try:
@@ -1843,6 +1911,10 @@ def main() -> None:
                     help="增量模式下追加 Europe PMC 小球藻专项检索（开放 API，需配合 --recent-days）")
     ap.add_argument("--pubscholar", action="store_true",
                     help="追加 PubScholar 小球藻中文文献专项（Playwright 无头检索，需配合 --recent-days）")
+    ap.add_argument("--preprints", action="store_true",
+                    help="增量模式下追加预印本补充路（Crossref 四预印本前缀 + Europe PMC SRC:PPR，开放 API 零 Key）")
+    ap.add_argument("--arxiv", action="store_true",
+                    help="增量模式下追加 arXiv 预印本专项（ID 映射为 10.48550/arXiv DOI）")
     ap.add_argument("--prefer-english", action="store_true",
                     help="精选时英文文献优先于中文（仅影响 Top 全文与日报排序，中文仍照常入库）")
     ap.add_argument("--flush-pending", action="store_true",
@@ -2001,6 +2073,40 @@ def main() -> None:
                     # 分母口径：把 EPMC 追加数计入候选总数，日志/看板才反映真实池大小
                     searched["candidates"] += added
 
+                # 预印本补充路（--preprints / --arxiv）：均在增量过滤前追加，
+                # 受同一「近 N 天 + Zotero 已在库」约束，不绕过时间窗。
+                # 各通道用统一 _query 命名，避免预筛保底名额被新通道稀释。
+                if args.preprints or args.arxiv:
+                    import dw_extra_sources as extra
+                    preprint_added = 0
+                    if args.preprints:
+                        cr = extra.run_crossref_preprints(args.recent_days, log_fn=log)
+                        a = extra.merge_unique(candidates, cr["_candidates"])
+                        searched["crossref_preprints"] = {
+                            "status": cr["status"], "candidates": cr["candidates"],
+                            "added": a, "failed_queries": cr["failed_queries"],
+                        }
+                        searched["candidates"] += a
+                        preprint_added += a
+                        epp = extra.run_europepmc_preprints(args.recent_days, log_fn=log)
+                        a = extra.merge_unique(candidates, epp["_candidates"])
+                        searched["europepmc_preprints"] = {
+                            "status": epp["status"], "candidates": epp["candidates"],
+                            "hit_count": epp["hit_count"], "added": a,
+                        }
+                        searched["candidates"] += a
+                        preprint_added += a
+                    if args.arxiv:
+                        ax = extra.run_arxiv_recent(args.recent_days, log_fn=log)
+                        a = extra.merge_unique(candidates, ax["_candidates"])
+                        searched["arxiv_preprints"] = {
+                            "status": ax["status"], "candidates": ax["candidates"],
+                            "added": a,
+                        }
+                        searched["candidates"] += a
+                        preprint_added += a
+                    log(f"  ▸ 预印本补充路：新增 {preprint_added} 篇（候选间去重后）")
+
                 existing_ids = _zotero_existing_ids()
                 candidates, inc_stat = _filter_incremental(
                     candidates, args.recent_days, existing_ids)
@@ -2071,7 +2177,9 @@ def main() -> None:
                 candidates, top_limit=TOP_LIMIT,
                 focus_chlorella=args.focus_chlorella,
                 prefer_english=args.prefer_english,
-                note=_search_note)
+                note=_search_note,
+                window_label=(f"近 {args.recent_days} 天" if args.recent_days > 0
+                              else f"近 {WINDOW_YEARS} 年"))
 
             # ingest：评估后才入库（评估过程可能已 warm Ollama）
             if candidates:
@@ -2100,6 +2208,12 @@ def main() -> None:
     pub = state.get("search", {}).get("pubscholar") or {}
     if pub.get("status") not in (None, "ok"):
         state["summary"] += f", pubscholar={pub['status']}"
+    for _key, _label in (("crossref_preprints", "crossref"),
+                         ("europepmc_preprints", "epmc_ppr"),
+                         ("arxiv_preprints", "arxiv")):
+        _st = state.get("search", {}).get(_key) or {}
+        if _st.get("status") not in (None, "ok"):
+            state["summary"] += f", {_label}={_st['status']}"
     zr = e.get("zotero", {}) if isinstance(e, dict) else {}
     z_failed = zr.get("failed", 0)
     if z_failed:

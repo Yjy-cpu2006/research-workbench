@@ -150,11 +150,13 @@ def in_window(p: dict, date_from: str, date_to: str) -> bool:
 
 
 def _fetch_bytes(url: str, timeout: float = 20.0, retries: int = 1,
-                 policy: hh.HostPolicy | None = None) -> tuple[bytes | None, str]:
+                 policy: hh.HostPolicy | None = None,
+                 max_bytes: int | None = None) -> tuple[bytes | None, str]:
     """下载 URL 内容，返回 (数据, 原因)；统一走 harvest_http 韧性层（P3-1）。"""
     try:
+        kw = {} if max_bytes is None else {"max_bytes": max_bytes}
         data = hh.fetch(url, timeout=timeout, retries=retries, policy=policy,
-                        accept="application/pdf,text/html;q=0.8,*/*;q=0.5")
+                        accept="application/pdf,text/html;q=0.8,*/*;q=0.5", **kw)
         return data, ""
     except hh.FetchError as e:
         return None, e.reason
@@ -203,7 +205,8 @@ def _pdf_candidates(p: dict, oa_hits: dict | None = None) -> list[str]:
 
 def download_pdf(p: dict, dest: Path, use_unpaywall: bool = True,
                  *, deadline: float = 90.0, policy: hh.HostPolicy | None = None,
-                 oa_hits: dict | None = None) -> tuple[bool, str]:
+                 oa_hits: dict | None = None,
+                 max_bytes: int | None = None) -> tuple[bool, str]:
     """多级回退下载 OA PDF（带单篇预算、域名冷却、原子落盘）。
 
     返回 (True, 路径/命中链) 或 (False, 原因)。逐个候选尝试，只有拿到真正的
@@ -228,7 +231,7 @@ def download_pdf(p: dict, dest: Path, use_unpaywall: bool = True,
             last_reason = f"域名冷却（{host}:{cooled}）"
             continue
         data, reason = _fetch_bytes(url, timeout=min(20.0, max(5.0, remain - 1)),
-                                    retries=1, policy=pol)
+                                    retries=1, policy=pol, max_bytes=max_bytes)
         if data is None:
             last_reason = reason
             continue
@@ -248,7 +251,8 @@ def download_pdf(p: dict, dest: Path, use_unpaywall: bool = True,
 def _download_one(p: dict, topic_folder: Path, base: str, pdf_path: Path,
                   text_path: Path, *, use_unpaywall: bool, per_paper_timeout: float,
                   global_deadline: float, dl_started: float,
-                  policy: hh.HostPolicy, oa_hits: dict) -> tuple:
+                  policy: hh.HostPolicy, oa_hits: dict,
+                  max_bytes: int | None = None) -> tuple:
     """单篇下载 worker：PDF 多级回退 + PMC 全文 XML 兜底，受单篇与全局预算约束。
 
     返回 (dl_ok, dl_info, text_note, text_ok)。
@@ -261,7 +265,8 @@ def _download_one(p: dict, topic_folder: Path, base: str, pdf_path: Path,
         return False, "整轮下载预算耗尽（预算跳过）", "", False
     paper_deadline = min(per_paper_timeout, max(5.0, global_deadline - elapsed))
     dl_ok, dl_info = download_pdf(p, pdf_path, use_unpaywall=use_unpaywall,
-                                  deadline=paper_deadline, policy=policy, oa_hits=oa_hits)
+                                  deadline=paper_deadline, policy=policy, oa_hits=oa_hits,
+                                  max_bytes=max_bytes)
     text_note = ""
     text_ok = False
     if dl_ok is not True and p.get("pmcid"):

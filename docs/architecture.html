@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>科研工作台 · 架构与数据流（v3）</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', 'Noto Sans SC', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif SC', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · 科研工作台 V3</p>
+    <h1>科研工作台 · 架构与数据流（v3）</h1>
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 500" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="wb-arch-title wb-arch-desc">
+        <title id="wb-arch-title">科研工作台 v3 架构与数据流</title>
+        <desc id="wb-arch-desc">架构图：浏览器壳页面经本机环回 HTTP 服务读写课题状态与配置，workflow 引擎负责门禁计算，服务按白名单启动登记工具，工具后台落盘遥测数据。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- ── Zones ── -->
+        <rect x="32" y="64" width="272" height="208" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="118" y="68" width="100" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="168" y="77" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">浏览器 · 本机</text>
+
+        <rect x="368" y="64" width="268" height="104" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="428" y="68" width="148" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="502" y="77" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">本机服务 · 127.0.0.1</text>
+
+        <rect x="696" y="64" width="232" height="224" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="748" y="68" width="128" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="812" y="77" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">状态与数据 · 只读聚合</text>
+
+        <!-- ── Arrows (before nodes) ── -->
+        <!-- A2: 壳 → app.js -->
+        <line x1="168" y1="168" x2="168" y2="192" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- A1: app.js → 服务 (REST) -->
+        <path d="M 280,220 H 316 Q 324,220 324,212 V 130 Q 324,122 332,122 H 392" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- A9: 服务 → 登记工具 (白名单启动, accent 主流程) -->
+        <path d="M 392,138 H 352 Q 344,138 344,146 V 368 Q 344,376 352,376 H 392" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+        <!-- A7: 服务 → workflow 引擎 -->
+        <line x1="502" y1="152" x2="502" y2="208" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- A4: 服务 → state.json -->
+        <line x1="612" y1="112" x2="720" y2="112" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- A5: 服务 → config.json -->
+        <path d="M 612,124 H 644 Q 652,124 652,132 V 176 Q 652,184 660,184 H 720" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- A6: 服务 → tasks_state (只读, dashed) -->
+        <path d="M 612,136 Q 620,136 620,144 V 248 Q 620,256 628,256 H 720" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <!-- A8: 登记工具 → tasks_state (后台落盘, dashed) -->
+        <path d="M 612,376 H 792 Q 800,376 800,368 V 272" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+
+        <!-- ── Arrow labels (mask + text, 8px gap) ── -->
+        <rect x="334" y="104" width="56" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="362" y="113" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">REST /API</text>
+
+        <rect x="626" y="92" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="666" y="101" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">原子写 · RLOCK</text>
+
+        <rect x="660" y="146" width="52" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="686" y="155" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">MTIME 缓存</text>
+
+        <rect x="556" y="190" width="56" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="584" y="199" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">只读聚合</text>
+
+        <rect x="510" y="172" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="534" y="181" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">门禁计算</text>
+
+        <rect x="352" y="280" width="64" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="384" y="289" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">白名单启动</text>
+
+        <rect x="736" y="310" width="56" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="764" y="319" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">落盘遥测</text>
+
+        <!-- ── Nodes ── -->
+        <!-- N1 index.html 壳 -->
+        <rect x="56" y="120" width="224" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="56" y="120" width="224" height="48" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+        <rect x="64" y="126" width="36" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="82" y="135" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SHELL</text>
+        <text x="168" y="146" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">index.html 壳</text>
+        <text x="168" y="160" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">203 行 · 外链静态资源</text>
+
+        <!-- N2 web/app.js -->
+        <rect x="56" y="192" width="224" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="56" y="192" width="224" height="56" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+        <rect x="64" y="198" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="78" y="207" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">JS</text>
+        <text x="168" y="222" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">web/app.js</text>
+        <text x="168" y="238" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">渲染 · fetch · 弹窗/toast</text>
+
+        <!-- N3 workbench.py 服务 (accent focal) -->
+        <rect x="392" y="96" width="220" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="392" y="96" width="220" height="56" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
+        <rect x="400" y="102" width="38" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.40)" stroke-width="0.8"/>
+        <text x="419" y="111" fill="rgba(191,69,32,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">HTTP</text>
+        <text x="502" y="126" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">workbench.py 服务</text>
+        <text x="502" y="142" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">环回 only :8777 · 来源校验</text>
+
+        <!-- N4 workflow.py 引擎 -->
+        <rect x="392" y="208" width="220" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="392" y="208" width="220" height="48" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+        <rect x="400" y="214" width="46" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="423" y="223" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ENGINE</text>
+        <text x="502" y="234" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">workflow.py 引擎</text>
+        <text x="502" y="248" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">阶段表 · requires 门禁</text>
+
+        <!-- N5 state.json -->
+        <rect x="720" y="88" width="184" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="720" y="88" width="184" height="48" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+        <rect x="728" y="94" width="38" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="747" y="103" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+        <text x="812" y="114" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">state.json</text>
+        <text x="812" y="128" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">进度 · notes · 自动备份</text>
+
+        <!-- N6 config.json -->
+        <rect x="720" y="160" width="184" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="720" y="160" width="184" height="48" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+        <rect x="728" y="166" width="40" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="748" y="175" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CONF</text>
+        <text x="812" y="186" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">config.json</text>
+        <text x="812" y="200" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">hard_gates · 工具白名单</text>
+
+        <!-- N7 tasks_state -->
+        <rect x="720" y="232" width="184" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="720" y="232" width="184" height="48" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+        <rect x="728" y="238" width="34" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="745" y="247" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TELEM</text>
+        <text x="812" y="258" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">tasks_state/</text>
+        <text x="812" y="272" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">遥测 · 隔离复核 · 指标</text>
+
+        <!-- N8 登记工具 (外部, dashed) -->
+        <rect x="392" y="352" width="220" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="392" y="352" width="220" height="48" rx="6" fill="#f5f5f5" stroke="#2d3142" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="400" y="358" width="60" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="430" y="367" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">WHITELIST</text>
+        <text x="502" y="378" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">登记工具（白名单启动）</text>
+        <text x="502" y="392" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">daily_watch · harvest 等</text>
+
+        <!-- ── Legend ── -->
+        <line x1="32" y1="440" x2="928" y2="440" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="32" y="462" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">LEGEND</text>
+        <line x1="112" y1="458" x2="148" y2="458" stroke="#bf4520" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+        <text x="156" y="461" fill="#4f5d75" font-size="9" font-family="'Geist','Noto Sans SC',sans-serif">核心服务 / 主流程</text>
+        <line x1="288" y1="458" x2="324" y2="458" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="332" y="461" fill="#4f5d75" font-size="9" font-family="'Geist','Noto Sans SC',sans-serif">HTTP API</text>
+        <line x1="428" y1="458" x2="464" y2="458" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="472" y="461" fill="#4f5d75" font-size="9" font-family="'Geist','Noto Sans SC',sans-serif">内部读写</text>
+        <line x1="552" y1="458" x2="588" y2="458" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <text x="596" y="461" fill="#4f5d75" font-size="9" font-family="'Geist','Noto Sans SC',sans-serif">异步 / 后台</text>
+        <rect x="700" y="452" width="14" height="12" rx="3" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <text x="722" y="461" fill="#4f5d75" font-size="9" font-family="'Geist','Noto Sans SC',sans-serif">焦点模块</text>
+        <rect x="808" y="452" width="14" height="12" rx="3" fill="#f5f5f5" stroke="#2d3142" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="830" y="461" fill="#4f5d75" font-size="9" font-family="'Geist','Noto Sans SC',sans-serif">外部进程</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>
