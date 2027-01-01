@@ -11,8 +11,12 @@ class TestContactEmail(unittest.TestCase):
     def setUp(self):
         self._keys = ("WORKBENCH_CONTACT_EMAIL", "OPENALEX_MAILTO", "UNPAYWALL_EMAIL")
         self._old = {k: os.environ.pop(k, None) for k in self._keys}
+        # 隔离本机用户级环境变量，单测不受宿主注册表状态影响
+        self._reg = mock.patch.object(harvest_http, "_registry_contact_email", return_value="")
+        self._reg.start()
 
     def tearDown(self):
+        self._reg.stop()
         for k, v in self._old.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -45,6 +49,15 @@ class TestContactEmail(unittest.TestCase):
             out = harvest_sources.unpaywall_pdf_urls("10.1000/envtest")
         self.assertEqual(out, ["https://x/a.pdf"])
         self.assertIn("me%40lab.edu", get.call_args[0][0])
+
+    def test_user_registry_fallback_when_process_env_unset(self):
+        self._reg.stop()
+        with mock.patch.object(harvest_http, "_registry_contact_email",
+                               return_value="reg@lab.edu"):
+            self.assertEqual(harvest_http._contact_email(), "reg@lab.edu")
+            self.assertTrue(harvest_http.has_real_contact_email())
+        self._reg = mock.patch.object(harvest_http, "_registry_contact_email", return_value="")
+        self._reg.start()
 
 
 if __name__ == "__main__":

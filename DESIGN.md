@@ -181,3 +181,21 @@ daily_watch.py 是唯一入口，向上被 Windows 计划任务（12:00 触发�
   开启 TLS 证书校验（此前全局 `CERT_NONE`，采集链路流量可被中间人篡改）。
 - **已知残留**：校验在解析主机名之后连接，存在 DNS-rebinding 时间差；内网主机别名
   （如内网 DNS 给公网名字映射到内网 IP）会被拦，属预期。
+
+## 变更 2026-12-28：MCP 列表响应形状兼容（防重复分类）
+
+- **问题**：Zotero MCP 的 `get_subcollections` / `get_collection_items` 响应已从
+  裸数组改成 `{"pagination": {...}, "results": [...]}`。`_ensure_day_collection` /
+  `_ensure_topic_collections` 只认裸数组，把「已有」误判为「没有」→ 每次运行都
+  `create_collection`，12-27/28 在「文献雷达」根下堆出 9 主题×12 套 + 日期×10 套
+  共 111 个重复空分类（已一次性清理）。
+- **规则**：
+  - 新增 `_mcp_list(result)`（兼容裸 list / results / subcollections / items /
+    collections / data.results，认不出返回 `None`）与 `_mcp_obj(result)`；
+  - `_ensure_day_collection` / `_ensure_topic_collections` **fail closed**：
+    列表读失败或形状认不出时返回 `None`/`{}`，绝不新建分类；
+  - `_zotero_tree_identifiers` 递归子分类与条目都走 `_mcp_list`。
+- **AC-10**：`python -m unittest test_collection_shape -v` 期望 8 项全过；
+  真库调用 `_ensure_day_collection('6EJMDI2M','2026-12-28')` 返回既有 key、
+  `_ensure_topic_collections('6EJMDI2M')` 返回 9 个既有 key，且 `collections`
+  表数量不变、无同名同级重复。

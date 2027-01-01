@@ -96,15 +96,40 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 # 但重定向会经过上面的逐跳校验。
 urllib.request.install_opener(urllib.request.build_opener(_SafeRedirectHandler))
 
+def _registry_contact_email() -> str:
+    """Windows 用户级环境变量回退：进程环境块未刷新时仍能读到已配置邮箱。
+
+    只读取 HKCU\\Environment，不写入任何文件/配置；非 Windows 或读取失败返回空。
+    """
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            v, _ = winreg.QueryValueEx(key, "WORKBENCH_CONTACT_EMAIL")
+        return str(v).strip()
+    except Exception:
+        return ""
+
+
+def _valid_contact_email(v: str) -> bool:
+    return bool(v and "@" in v and not v.endswith("@example.com")
+                and not v.endswith("@example.org"))
+
+
 def _contact_email() -> str:
     """读取真实联系邮箱（环境变量，不落盘、不进仓库/日志）；无则沿用占位标识。
 
-    优先序：WORKBENCH_CONTACT_EMAIL（统一入口）> OPENALEX_MAILTO > UNPAYWALL_EMAIL。
+    优先序：WORKBENCH_CONTACT_EMAIL（统一入口）> OPENALEX_MAILTO > UNPAYWALL_EMAIL
+    > Windows 用户级环境变量 WORKBENCH_CONTACT_EMAIL（进程环境未刷新时的回退）。
     """
     for k in ("WORKBENCH_CONTACT_EMAIL", "OPENALEX_MAILTO", "UNPAYWALL_EMAIL"):
         v = (os.environ.get(k) or "").strip()
-        if v and "@" in v and not v.endswith("@example.com") and not v.endswith("@example.org"):
+        if _valid_contact_email(v):
             return v
+    v = _registry_contact_email()
+    if _valid_contact_email(v):
+        return v
     return "research@example.com"
 
 

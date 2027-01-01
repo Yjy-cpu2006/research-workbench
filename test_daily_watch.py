@@ -1802,6 +1802,69 @@ class TestResilienceAndTelemetry(unittest.TestCase):
         self.assertTrue(any("失败关键词" in a for a in alerts))
 
 
+class TestFulltextDiagnosisAndWindowLabel(unittest.TestCase):
+    """2026-12-31：全文失败诊断不得被覆写为「错误页或过短：? 字符」；
+    日报窗口标签应如实反映增量模式；前置去重空拉取应说明 MCP 未就绪。
+    """
+
+    def _run(self, fetch_ret, window_label=None):
+        judged = [{
+            "title": "T", "source": "doi:10.1/x", "doi": "10.1/x",
+            "abstract": "a", "judgment": {"verdict": "keep", "novelty": "n",
+                                          "evidence": "e", "detractor": "d",
+                                          "why": "w", "elapsed_s": 1},
+        }]
+        fake_pe = mock.MagicMock()
+        fake_pe.eval_batch = mock.MagicMock(return_value=judged)
+        fake_pe.pick_top = mock.MagicMock(return_value=judged)
+        fake_pe.EVAL_MODEL = "test/model"
+        fake_pf = mock.MagicMock()
+        fake_pf.fetch_fulltext = mock.MagicMock(return_value=fetch_ret)
+        fake_pf._fetch_firecrawl_fallback = mock.MagicMock(
+            return_value={"ok": False, "error": "Firecrawl 不可用"})
+        tmp = Path(tempfile.mkdtemp(prefix="dw_diag_"))
+        with mock.patch.dict(sys.modules, {"paper_eval": fake_pe,
+                                           "paper_fetch": fake_pf}), \
+             mock.patch.object(daily_watch, "REPORT_DIR", tmp), \
+             mock.patch.object(daily_watch, "_zotero_add",
+                               return_value={"ok": 0, "failed": 0, "skipped": 0,
+                                             "notes": 0, "topics": 0}), \
+             mock.patch.object(daily_watch, "_ensure_ollama", return_value=True):
+            daily_watch._eval_and_report(judged, window_label=window_label)
+            report = (tmp / f"daily_watch_{datetime.date.today().isoformat()}.md"
+                      ).read_text(encoding="utf-8")
+        return judged[0], report
+
+    def test_non_oa_diagnosis_preserved(self):
+        diag = "EBI 有收录，但非 OA 论文（无 PMC 全文）"
+        top, report = self._run({"ok": False, "error": diag, "source": "doi:10.1/x"})
+        self.assertEqual(top["fulltext"]["error"], diag)
+        self.assertIn(diag, report)
+        self.assertNotIn("错误页或过短：? 字符", report)
+
+    def test_error_page_still_reported_with_chars(self):
+        top, report = self._run({"ok": True, "chars": 337,
+                                 "path": "feecrawl_Service_Unavailable.md"})
+        self.assertIn("错误页或过短：337 字符", top["fulltext"]["error"])
+        self.assertIn("错误页或过短：337 字符", report)
+
+    def test_window_label_in_report(self):
+        _, report = self._run({"ok": True, "chars": 1000, "path": "full.md"},
+                              window_label="近 7 天")
+        self.assertIn("候选 1 篇（近 7 天，雷达关键词）", report)
+
+    def test_prededup_empty_log_explains_mcp_not_ready(self):
+        with mock.patch.object(daily_watch, "_zotero_tree_identifiers",
+                               return_value=(set(), 0, 0)), \
+             mock.patch.object(daily_watch, "_zotero_port_open", return_value=False), \
+             mock.patch.object(daily_watch, "_load_zotero_seen_cache",
+                               return_value={"DOI:1"}), \
+             mock.patch.object(daily_watch, "log") as log:
+            got = daily_watch._zotero_existing_ids()
+        self.assertEqual(got, {"DOI:1"})
+        self.assertIn("Zotero MCP 尚未就绪", log.call_args[0][0])
+
+
 def _rmtree(path: Path) -> None:
     import shutil
     shutil.rmtree(path, ignore_errors=True)

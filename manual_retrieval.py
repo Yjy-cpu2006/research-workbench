@@ -26,52 +26,38 @@ def _key(p: dict) -> str:
     return "doi:" + doi if doi else "title:" + (p.get("title", "") or "").strip().lower()[:80]
 
 
+def _is_resolved(p: dict) -> bool:
+    """条目是否已拿到 PDF / 全文文本（含「已存在」这种下载器判成功的情形）。"""
+    if p.get("pdf_downloaded") or p.get("fulltext_text") or p.get("fulltext_text_path"):
+        return True
+    status = str(p.get("pdf_status") or "")
+    return status.startswith("已存在") or status.startswith("已下载")
+
+
 def collect_rows(result: dict, store=None, lookback_days: int = 7,
                  today: dt.date | None = None) -> list[dict]:
     """合并本轮失败条目与近 N 天库中仍未获取的条目，按 DOI/标题去重。
 
-    成功的 DOI 具有最高优先级：只要近 N 天有任何一轮拿到 PDF 或全文文本，
-    就不再列入待人工补下载清单。
+    两遍扫描：先收集两处来源里所有「已解决」标识，再收集失败条目；
+    成功的 DOI 具有最高优先级，避免陈旧的 harvest_state.json 把已补下的条目重新带回清单。
     """
     today = today or dt.date.today()
     cutoff = (today - dt.timedelta(days=lookback_days)).isoformat()
     by_key: dict[str, dict] = {}
     resolved: set[str] = set()
+    records: list[tuple[dict, str, str]] = []
 
-    def consider(p: dict, run_id: str, date_str: str):
-        k = _key(p)
-        if p.get("pdf_downloaded") or p.get("fulltext_text"):
-            resolved.add(k)
-            return
-        if k in resolved:
-            return
-        prev = by_key.get(k)
-        # 保留信息更全的一条（有 DOI / 失败原因更长）
-        if prev is None or (bool(p.get("doi")), len(str(p.get("pdf_status", "")))) > (
-                bool(prev.get("doi")), len(str(prev.get("pdf_status", "")))):
-            by_key[k] = {
-                "title": (p.get("title") or "").strip(),
-                "doi": (p.get("doi") or "").strip(),
-                "pmcid": (p.get("pmcid") or "").strip(),
-                "date": (p.get("date") or p.get("year") or "")[:10],
-                "topics": p.get("topics") or [],
-                "url": (p.get("url") or "").strip(),
-                "reason": str(p.get("pdf_status") or p.get("pdf_status_detail") or "未获取")[:160],
-                "run_id": run_id,
-                "first_seen": date_str,
-            }
-
-    # 1) 历史：从 SQLite 读取近 N 天未获取条目（失败自动降级为空）
+    # 1) 历史：从 SQLite 读取近 N 天条目（失败自动降级为空）
     if store is not None and getattr(store, "enabled", False):
         try:
             from contextlib import closing
             with closing(store._connect()) as conn:
                 rows = conn.execute("""
                     SELECT r.run_id, r.base_date, p.title, p.doi, p.pmcid, p.date,
-                           p.year, p.topics_json, p.url, p.pdf_status, p.fulltext_text_path
+                           p.year, p.topics_json, p.url, p.pdf_status, p.fulltext_text_path,
+                           p.card_path, p.pdf_path, p.archived_dir, p.pdf_downloaded
                     FROM papers p JOIN runs r ON p.run_id=r.run_id
                     WHERE r.base_date >= ? AND r.status='ok'
-                      AND p.pdf_downloaded=0 AND p.fulltext_text_path=''
                 """, (cutoff,)).fetchall()
                 import json as _json
                 for row in rows:
@@ -80,17 +66,47 @@ def collect_rows(result: dict, store=None, lookback_days: int = 7,
                         p["topics"] = _json.loads(p.get("topics_json") or "[]")
                     except Exception:
                         p["topics"] = []
-                    consider(p, p["run_id"], p["base_date"])
+                    records.append((p, p["run_id"], p["base_date"]))
         except Exception:
             pass
 
-    # 2) 本轮优先覆盖（最新失败原因）
+    # 2) 本轮（状态文件）补充覆盖
     run_id = result.get("run_id", "")
     since = result.get("base_date", today.isoformat())
     for p in result.get("papers", []):
-        consider(p, run_id, since)
+        records.append((p, run_id, since))
 
-    by_key = {k: v for k, v in by_key.items() if k not in resolved}
+    # 第一遍：先锁定所有已解决标识（成功优先）
+    for p, _, _ in records:
+        if _is_resolved(p):
+            resolved.add(_key(p))
+            # SQLite 中补下载成功后可能记录了卡片的旧路径，检查同目录是否已有 PDF
+            for candidate in (p.get("pdf_path"), p.get("card_path")):
+                if candidate:
+                    base = Path(candidate).with_suffix("")
+                    if base.with_suffix(".pdf").exists() or base.with_suffix(".fulltext.md").exists():
+                        resolved.add(_key(p))
+
+    # 第二遍：收集仍未获取的条目，保留信息更全的一条
+    for p, rid, date_str in records:
+        k = _key(p)
+        if k in resolved:
+            continue
+        prev = by_key.get(k)
+        if prev is None or (bool(p.get("doi")), len(str(p.get("pdf_status", "")))) > (
+                bool(prev.get("doi")), len(str(prev.get("reason", "")))):
+            by_key[k] = {
+                "title": (p.get("title") or "").strip(),
+                "doi": (p.get("doi") or "").strip(),
+                "pmcid": (p.get("pmcid") or "").strip(),
+                "date": (p.get("date") or p.get("year") or "")[:10],
+                "topics": p.get("topics") or [],
+                "url": (p.get("url") or "").strip(),
+                "reason": str(p.get("pdf_status") or p.get("pdf_status_detail") or "未获取")[:160],
+                "run_id": rid,
+                "first_seen": date_str,
+            }
+
     return sorted(by_key.values(), key=lambda x: (
         x["topics"][0] if x["topics"] else "其他", x["doi"] or x["title"].lower()))
 
@@ -117,10 +133,11 @@ def render_markdown(rows: list[dict], run_id: str, generated_at: str) -> str:
         for i, r in enumerate(groups[topic], 1):
             title = html.unescape(r["title"] or "(无标题)")
             doi = r["doi"] or "-"
+            link = r["url"] or (f"https://doi.org/{r['doi']}" if r["doi"] else "-")
             out += [
                 f"### {i}. {title}",
                 f"- 发表日期：{r['date'] or '-'} ｜ DOI：`{doi}` ｜ PMCID：{r['pmcid'] or '-'}",
-                f"- 原文链接：{r['url'] or '-'}",
+                f"- 原文链接：{link}",
                 f"- 失败原因：{r['reason']}（轮次 {r['run_id']}）",
                 "",
             ]
